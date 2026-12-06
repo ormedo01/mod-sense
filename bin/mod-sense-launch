@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Steam Launch Wrapper for Mod Sense:
+Usage in Steam Launch Options:
+  mod-sense-launch <appid> %command%
+Applies per-game power mode, safety-enforced fan curve daemon, dedicated GPU isolation,
+DXVK_STATE_CACHE=1, auto dwmapi=n,b (UE4SS) override, and restores profile/fans on exit.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+import psutil
+
+CANDIDATE_ROOTS = [
+    Path(__file__).resolve().parent.parent,
+    Path("/usr/share/mod-sense"),
+    Path("/opt/mod-sense"),
+    Path.home() / ".local/share/mod-sense/app",
+]
+
+for root in CANDIDATE_ROOTS:
+    if (root / "mod_sense/config.py").exists():
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        break
+
+from mod_sense.config import CONFIG_FILE, load_config
+from mod_sense.core.power_fan import (
+    apply_power_mode,
+    compute_target_fan_pct,
+    detect_fan_backend,
+    get_current_platform_profile,
+    LINUWU_FAN_FILE,
+    PLATFORM_PROFILE_FILE,
+    _write_sysfs_privileged,
+)
+from mod_sense.core.telemetry import TelemetryMonitor
+
+
+def _find_dwmapi(cmd_args: list[str]) -> bool:
+    for arg in cmd_args:
+        if arg.lower().endswith(".exe"):
+            p = Path(arg)
+            if p.exists() and (p.parent / "dwmapi.dll").exists():
+                return True
+    cwd_dll = Path.cwd() / "dwmapi.dll"
+    return cwd_dll.exists()
+
+
+def _is_gui_running() -> bool:
+    """Return True if the main Mod Sense GUI daemon is already active."""
+    me = os.getpid()
+    for p in psutil.process_iter(["pid", "cmdline"]):
+        if p.info["pid"] == me:
+            continue
+        cmd = " ".join(p.info.get("cmdline") or [])
+        if ("/mod-sense" in cmd or "mod_sense.app" in cmd) and "mod-sense-launch" not in cmd:
+            return True
+    return False
+
+
+def main() -> int:
+    if len(sys.argv) < 3:
+        print("Uso: mod-sense-launch <appid> %command%", file=sys.stderr)
+        return 2
+
+    appid = sys.argv[1]
+    cmd = sys.argv[2:]
+    cfg = load_config()
+    gcfg = cfg.get("games", {}).get(appid, {})
+
+    raw_pm = gcfg.get("power_mode", cfg.get("power_mode", "balanced"))
+    power_mode = raw_pm if raw_pm in ("eco", "balanced", "performance") else "balanced"
+    use_fan_curve = bool(gcfg.get("fan_curve", True))
+    isolate_dgpu = bool(gcfg.get("isolate_dgpu", True))
+    dxvk_cache = bool(gcfg.get("dxvk_state_cache", True))
+    auto_dwmapi = bool(gcfg.get("auto_dwmapi", True))
+    use_mangohud = bool(gcfg.get("mangohud", False))
+    use_gamemode = bool(gcfg.get("gamemode", False))
+    try:
+        fps_limit = int(gcfg.get("fps_limit", 0) or 0)
+    except (TypeError, ValueError):
+        fps_limit = 0
+    extra_args = shlex.split(str(gcfg.get("extra_args", "")).strip())
+
+    orig_profile = get_current_platform_profile()
+    apply_power_mode(power_mode, allow_pkexec=False)
+
+    stop_event = threading.Event()
+    fan_thread: threading.Thread | None = None
+    fan_backend = detect_fan_backend()
+    gui_owns_control = _is_gui_running()
+
+    if use_fan_curve and fan_backend["kind"] == "linuwu_sense" and not gui_owns_control:
+        monitor = TelemetryMonitor()
+
+        def fan_worker() -> None:
+            last_val = ""
+            last_mtime = -1.0
+            cur_cfg = cfg
+            while not stop_event.is_set():
+                try:
+                    mt = CONFIG_FILE.stat().st_mtime if CONFIG_FILE.exists() else 0.0
+                    if mt != last_mtime:
+                        cur_cfg = load_config()
+                        last_mtime = mt
+                except OSError:
+                    pass
+                curve = cur_cfg["fan_curves"].get(power_mode, cur_cfg["fan_curves"]["balanced"])
+                s = monitor.collect_once()
+                pct, _ = compute_target_fan_pct(s.cpu_temp_c, s.gpu_temp_c, curve, power_mode)
+                val = "0,0" if pct <= 0 else f"{pct},{pct}"
+                if val != last_val:
+                    ok, _ = _write_sysfs_privileged(LINUWU_FAN_FILE, val)
+                    if ok:
+                        last_val = val
+                stop_event.wait(3.0)
+
+        fan_thread = threading.Thread(target=fan_worker, daemon=True)
+        fan_thread.start()
+
+    env = os.environ.copy()
+    if isolate_dgpu:
+        nvidia_icd = Path("/usr/share/vulkan/icd.d/nvidia_icd.json")
+        if nvidia_icd.exists():
+            env["VK_ICD_FILENAMES"] = str(nvidia_icd)
+            env["__NV_PRIME_RENDER_OFFLOAD"] = "1"
+            env["__GLX_VENDOR_LIBRARY_NAME"] = "nvidia"
+            if shutil.which("nvidia-smi"):
+                try:
+                    gpu_name = subprocess.check_output(
+                        ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                        text=True,
+                        timeout=1.5,
+                    ).strip().splitlines()[0]
+                    if gpu_name:
+                        env["DXVK_FILTER_DEVICE_NAME"] = gpu_name
+                except Exception:
+                    pass
+
+    if dxvk_cache:
+        env["DXVK_STATE_CACHE"] = "1"
+
+    if use_mangohud:
+        env["MANGOHUD"] = "1"
+
+    if fps_limit > 0:
+        env["DXVK_FRAME_RATE"] = str(fps_limit)
+
+    if auto_dwmapi and _find_dwmapi(cmd):
+        cur_ovr = env.get("WINEDLLOVERRIDES", "")
+        if "dwmapi=" not in cur_ovr:
+            env["WINEDLLOVERRIDES"] = f"{cur_ovr};dwmapi=n,b" if cur_ovr else "dwmapi=n,b"
+
+    final_cmd = [*cmd, *extra_args]
+    if use_gamemode and shutil.which("gamemoderun"):
+        final_cmd = ["gamemoderun", *final_cmd]
+
+    def cleanup() -> None:
+        stop_event.set()
+        if fan_thread:
+            fan_thread.join(timeout=2.0)
+        if not gui_owns_control and not _is_gui_running():
+            if fan_backend["kind"] == "linuwu_sense":
+                _write_sysfs_privileged(LINUWU_FAN_FILE, "0,0")
+            if cfg.get("always_start_balanced", True):
+                apply_power_mode("balanced", allow_pkexec=False)
+            elif orig_profile and PLATFORM_PROFILE_FILE.exists():
+                _write_sysfs_privileged(PLATFORM_PROFILE_FILE, orig_profile)
+
+    try:
+        proc = subprocess.Popen(final_cmd, env=env)
+
+        def forward_sig(signum: int, _frame: object) -> None:
+            proc.send_signal(signum)
+
+        signal.signal(signal.SIGTERM, forward_sig)
+        signal.signal(signal.SIGINT, forward_sig)
+        return proc.wait()
+    finally:
+        cleanup()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

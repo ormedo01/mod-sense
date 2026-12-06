@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mod Sense
+Comment=Monitoramento de hardware, curvas seguras de fans, Steam launcher, gerenciador de mods e IA otimizador
+Exec=mod-sense
+Icon=mod-sense
+Terminal=false
+Categories=Game;Utility;System;Monitor;
+Keywords=fan;gpu;cpu;steam;mods;proton;dxvk;opencode;openrouter;
+StartupNotify=true

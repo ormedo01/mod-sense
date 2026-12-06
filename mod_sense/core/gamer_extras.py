@@ -1,0 +1,691 @@
+"""Gamer Extras: Savegame Snapshots, MangoHud Configurator, Kernel Tuning, and Shader/Orphan Cleaner."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+import psutil
+
+from mod_sense.config import SAVE_BACKUPS_DIR
+from mod_sense.core.steam_library import IGNORED_APPIDS, SteamGame, _find_library_paths, find_steam_roots
+
+_SKIP_DIR_NAMES = {
+    "microsoft",
+    "crashdumps",
+    "crashreportclient",
+    "webcache",
+    "webcache_4430",
+    "shadercache",
+    "dxvk_cache",
+    "nvidia",
+    "amd",
+    "intel",
+    "temp",
+    "tmp",
+    "logs",
+    "gpucache",
+    "code cache",
+}
+
+MANGOHUD_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "MangoHud"
+MANGOHUD_CONF = MANGOHUD_DIR / "MangoHud.conf"
+
+MANGOHUD_PRESETS: dict[str, dict[str, str]] = {
+    "compact": {
+        "label": "Compacto (FPS + CPU/GPU Temps)",
+        "desc": "Discreto no canto superior esquerdo: FPS, 1% low e temperaturas CPU/GPU.",
+        "config": (
+            "# Mod Sense Preset: compact\n"
+            "legacy_layout=0\n"
+            "horizontal\n"
+            "position=top-left\n"
+            "font_size=20\n"
+            "background_alpha=0.38\n"
+            "round_corners=8\n"
+            "fps\n"
+            "frametime=0\n"
+            "cpu_temp\n"
+            "gpu_temp\n"
+            "gpu_power\n"
+        ),
+    },
+    "detailed": {
+        "label": "Completo (Frametime + TGP + VRAM + Clocks)",
+        "desc": "Ideal para diagnóstico de stutter: gráfico de frametime, VRAM, RAM, TGP e clocks.",
+        "config": (
+            "# Mod Sense Preset: detailed\n"
+            "legacy_layout=0\n"
+            "position=top-left\n"
+            "font_size=19\n"
+            "background_alpha=0.45\n"
+            "round_corners=8\n"
+            "fps\n"
+            "frame_timing\n"
+            "cpu_stats\n"
+            "cpu_temp\n"
+            "cpu_power\n"
+            "gpu_stats\n"
+            "gpu_temp\n"
+            "gpu_power\n"
+            "gpu_core_clock\n"
+            "vram\n"
+            "ram\n"
+            "engine_version\n"
+            "vulkan_driver\n"
+        ),
+    },
+    "fps_only": {
+        "label": "Minimalista (Somente FPS)",
+        "desc": "Contador limpo apenas com FPS no canto da tela.",
+        "config": (
+            "# Mod Sense Preset: fps_only\n"
+            "legacy_layout=0\n"
+            "fps_only\n"
+            "position=top-left\n"
+            "font_size=22\n"
+            "background_alpha=0.3\n"
+            "round_corners=6\n"
+        ),
+    },
+    "off": {
+        "label": "Sem Overlay (Desativado por padrão)",
+        "desc": "Mantém MANGOHUD desligado até você ativar explicitamente por jogo.",
+        "config": (
+            "# Mod Sense Preset: off\n"
+            "no_display\n"
+        ),
+    },
+}
+
+
+# ---------------- Savegame Snapshots ---------------- #
+
+
+@dataclass
+class SaveSnapshot:
+    appid: str
+    game_name: str
+    archive_path: Path
+    created_at: str
+    size_bytes: int
+    source_count: int = 0
+
+
+def _sanitize_slug(text: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("_")
+    return slug[:40] or "game"
+
+
+def find_game_save_locations(game: SteamGame) -> list[Path]:
+    """Locate probable save/config folders for a Steam/Proton or Wine game."""
+    candidates: list[Path] = []
+    seen_real: set[Path] = set()
+
+    def _add(p: Path) -> None:
+        if not p.exists():
+            return
+        try:
+            rp = p.resolve()
+        except OSError:
+            rp = p
+        if rp in seen_real:
+            return
+        seen_real.add(rp)
+        candidates.append(p)
+
+    # 1) Proton compatdata user profile
+    if game.compatdata_dir and game.compatdata_dir.exists():
+        pfx_user = game.compatdata_dir / "pfx/drive_c/users/steamuser"
+        if pfx_user.exists():
+            for base_rel in (
+                "Saved Games",
+                "Documents/My Games",
+                "AppData/Local",
+                "AppData/LocalLow",
+                "AppData/Roaming",
+            ):
+                root = pfx_user / base_rel
+                if not root.exists() or not root.is_dir():
+                    continue
+                if base_rel in ("Saved Games", "Documents/My Games"):
+                    _add(root)
+                else:
+                    for sub in sorted(root.iterdir()):
+                        if not sub.is_dir():
+                            continue
+                        if sub.name.lower() in _SKIP_DIR_NAMES:
+                            continue
+                        _add(sub)
+            # Some games store saves in Public Documents
+            pub_docs = game.compatdata_dir / "pfx/drive_c/users/Public/Documents"
+            if pub_docs.exists():
+                for sub in sorted(pub_docs.iterdir()):
+                    if sub.is_dir() and sub.name.lower() not in _SKIP_DIR_NAMES:
+                        _add(sub)
+
+    # 2) Unreal Engine Saved folder inside game install or Proton AppData
+    if game.ue_saved_config_dir and game.ue_saved_config_dir.exists():
+        _add(game.ue_saved_config_dir.parent)
+
+    return candidates
+
+
+def list_save_snapshots(appid: str) -> list[SaveSnapshot]:
+    snap_dir = SAVE_BACKUPS_DIR / appid
+    if not snap_dir.exists():
+        return []
+    out: list[SaveSnapshot] = []
+    for arc in sorted(snap_dir.glob("*.tar.gz"), reverse=True):
+        meta_path = arc.with_suffix("").with_suffix(".json")
+        created = dt.datetime.fromtimestamp(arc.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        game_name = appid
+        src_cnt = 0
+        if meta_path.exists():
+            try:
+                m = json.loads(meta_path.read_text(encoding="utf-8"))
+                created = str(m.get("created_at") or created)
+                game_name = str(m.get("game_name") or appid)
+                src_cnt = len(m.get("sources", []))
+            except Exception:
+                pass
+        out.append(
+            SaveSnapshot(
+                appid=appid,
+                game_name=game_name,
+                archive_path=arc,
+                created_at=created,
+                size_bytes=arc.stat().st_size,
+                source_count=src_cnt,
+            )
+        )
+    return out
+
+
+def create_save_snapshot(game: SteamGame, max_mb: int = 300, label_suffix: str = "") -> tuple[bool, str, Optional[SaveSnapshot]]:
+    locations = find_game_save_locations(game)
+    if not locations:
+        return False, "Nenhuma pasta de saves/configs detectada para este jogo ainda.", None
+
+    # Measure total uncompressed size first to avoid accidentally archiving giant game assets
+    total_bytes = 0
+    for loc in locations:
+        for dirpath, dirnames, filenames in os.walk(loc):
+            dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIR_NAMES]
+            for fn in filenames:
+                fp = Path(dirpath) / fn
+                try:
+                    if not fp.is_symlink():
+                        total_bytes += fp.stat().st_size
+                except OSError:
+                    pass
+                if total_bytes > max_mb * 1024 * 1024:
+                    break
+
+    if total_bytes == 0:
+        return False, "Pastas de save encontradas, mas ainda sem arquivos salvos.", None
+    if total_bytes > max_mb * 1024 * 1024:
+        return False, f"Pasta de saves excede o limite de segurança ({max_mb} MB).", None
+
+    snap_dir = SAVE_BACKUPS_DIR / game.appid
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stem = f"{_sanitize_slug(game.name)}_{ts}{label_suffix}"
+    arc_path = snap_dir / f"{stem}.tar.gz"
+    meta_path = snap_dir / f"{stem}.json"
+    seq = 1
+    while arc_path.exists():
+        arc_path = snap_dir / f"{stem}_{seq}.tar.gz"
+        meta_path = snap_dir / f"{stem}_{seq}.json"
+        seq += 1
+
+    prefix_root = game.compatdata_dir / "pfx" if (game.compatdata_dir and game.compatdata_dir.exists()) else None
+    sources_meta: list[dict[str, str]] = []
+
+    try:
+        with tarfile.open(arc_path, "w:gz") as tf:
+            for idx, loc in enumerate(locations):
+                key = f"src_{idx}"
+                if prefix_root and str(loc).startswith(str(prefix_root)):
+                    rel = os.path.relpath(loc, prefix_root)
+                    sources_meta.append({"key": key, "kind": "pfx", "rel": rel, "abs": str(loc)})
+                else:
+                    sources_meta.append({"key": key, "kind": "abs", "rel": loc.name, "abs": str(loc)})
+
+                for dirpath, dirnames, filenames in os.walk(loc):
+                    dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIR_NAMES]
+                    for fn in filenames:
+                        fp = Path(dirpath) / fn
+                        if fp.is_symlink():
+                            continue
+                        rel_inside = os.path.relpath(fp, loc)
+                        tf.add(fp, arcname=f"{key}/{rel_inside}", recursive=False)
+
+        created_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        meta = {
+            "appid": game.appid,
+            "game_name": game.name,
+            "created_at": created_str,
+            "sources": sources_meta,
+        }
+        meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        snap = SaveSnapshot(
+            appid=game.appid,
+            game_name=game.name,
+            archive_path=arc_path,
+            created_at=created_str,
+            size_bytes=arc_path.stat().st_size,
+            source_count=len(sources_meta),
+        )
+        mb = snap.size_bytes / (1024 * 1024)
+        return True, f"Snapshot criado ({mb:.2f} MB em {len(sources_meta)} pasta(s)).", snap
+    except Exception as exc:
+        if arc_path.exists():
+            arc_path.unlink(missing_ok=True)
+        return False, f"Falha ao criar snapshot: {exc}", None
+
+
+def restore_save_snapshot(snap: SaveSnapshot, game: SteamGame) -> tuple[bool, str]:
+    meta_path = snap.archive_path.with_suffix("").with_suffix(".json")
+    if not snap.archive_path.exists() or not meta_path.exists():
+        return False, "Snapshot ou metadados ausentes."
+
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        sources = {s["key"]: s for s in meta.get("sources", [])}
+        prefix_root = game.compatdata_dir / "pfx" if (game.compatdata_dir and game.compatdata_dir.exists()) else None
+
+        # Safety pre-restore backup before overwriting
+        create_save_snapshot(game, label_suffix="_pre_restore")
+
+        restored_files = 0
+        with tarfile.open(snap.archive_path, "r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                parts = Path(member.name).parts
+                if len(parts) < 2 or parts[0] not in sources:
+                    continue
+                src_info = sources[parts[0]]
+                if src_info.get("kind") == "pfx" and prefix_root:
+                    dest_root = (prefix_root / src_info["rel"]).resolve()
+                else:
+                    dest_root = Path(src_info["abs"]).resolve()
+                rel_file = Path(*parts[1:])
+                dest = (dest_root / rel_file).resolve()
+                if not str(dest).startswith(str(dest_root)):
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                fobj = tf.extractfile(member)
+                if fobj is not None:
+                    with fobj, open(dest, "wb") as out:
+                        shutil.copyfileobj(fobj, out)
+                    restored_files += 1
+        return True, f"Snapshot restaurado ({restored_files} arquivos recuperados)."
+    except Exception as exc:
+        return False, f"Falha ao restaurar snapshot: {exc}"
+
+
+def delete_save_snapshot(snap: SaveSnapshot) -> tuple[bool, str]:
+    try:
+        snap.archive_path.unlink(missing_ok=True)
+        meta_path = snap.archive_path.with_suffix("").with_suffix(".json")
+        meta_path.unlink(missing_ok=True)
+        return True, "Snapshot removido."
+    except OSError as exc:
+        return False, str(exc)
+
+
+# ---------------- MangoHud Visual Configurator ---------------- #
+
+
+def get_mangohud_state() -> dict[str, Any]:
+    installed = bool(shutil.which("mangohud"))
+    preset = "custom"
+    if not MANGOHUD_CONF.exists():
+        preset = "none"
+    else:
+        try:
+            head = MANGOHUD_CONF.read_text(encoding="utf-8", errors="ignore").splitlines()[:3]
+            for line in head:
+                if line.startswith("# Mod Sense Preset:"):
+                    cand = line.split(":", 1)[1].strip()
+                    if cand in MANGOHUD_PRESETS:
+                        preset = cand
+                        break
+        except OSError:
+            pass
+    return {"installed": installed, "config_path": str(MANGOHUD_CONF), "active_preset": preset}
+
+
+def apply_mangohud_preset(preset_key: str) -> tuple[bool, str]:
+    if preset_key not in MANGOHUD_PRESETS:
+        return False, f"Preset inválido: {preset_key}"
+    try:
+        MANGOHUD_DIR.mkdir(parents=True, exist_ok=True)
+        if MANGOHUD_CONF.exists():
+            txt = MANGOHUD_CONF.read_text(encoding="utf-8", errors="ignore")
+            if "# Mod Sense Preset:" not in txt:
+                bak = MANGOHUD_DIR / "MangoHud.conf.pre-modsense.bak"
+                if not bak.exists():
+                    bak.write_text(txt, encoding="utf-8")
+        MANGOHUD_CONF.write_text(MANGOHUD_PRESETS[preset_key]["config"], encoding="utf-8")
+        return True, f"Preset MangoHud '{MANGOHUD_PRESETS[preset_key]['label']}' salvo em {MANGOHUD_CONF}."
+    except OSError as exc:
+        return False, str(exc)
+
+
+# ---------------- Kernel & Latency Diagnostics ---------------- #
+
+
+@dataclass
+class KernelParamStatus:
+    key: str
+    title: str
+    current: str
+    recommended: str
+    status: str  # "ok" | "warn"
+    detail: str
+
+
+def _read_first_line(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[0]
+    except Exception:
+        return ""
+
+
+def inspect_kernel_gaming_params() -> list[KernelParamStatus]:
+    out: list[KernelParamStatus] = []
+
+    # 1) vm.max_map_count
+    mmc_raw = _read_first_line(Path("/proc/sys/vm/max_map_count"))
+    try:
+        mmc = int(mmc_raw)
+    except ValueError:
+        mmc = 0
+    out.append(
+        KernelParamStatus(
+            key="vm.max_map_count",
+            title="vm.max_map_count (Mapeamentos de Memória Proton/UE5)",
+            current=str(mmc or mmc_raw or "N/D"),
+            recommended=">= 1048576",
+            status="ok" if mmc >= 1048576 else "warn",
+            detail="Evita crashes de memória em jogos grandes (SteamOS/CachyOS usam >= 1048576)."
+            if mmc < 1048576
+            else "Valor ideal para jogos modernos e Proton.",
+        )
+    )
+
+    # 2) kernel.split_lock_mitigate
+    slm_raw = _read_first_line(Path("/proc/sys/kernel/split_lock_mitigate"))
+    if slm_raw:
+        out.append(
+            KernelParamStatus(
+                key="kernel.split_lock_mitigate",
+                title="kernel.split_lock_mitigate (Penalidade de Split-Lock)",
+                current=slm_raw,
+                recommended="0",
+                status="ok" if slm_raw == "0" else "warn",
+                detail="0 evita throttling artificial em engines Windows rodando no Wine/Proton."
+                if slm_raw != "0"
+                else "Otimizado para zero penalidade em apps/jogos Wine.",
+            )
+        )
+
+    # 3) zram / Swap
+    zram_devs = list(Path("/sys/block").glob("zram*"))
+    sw = psutil.swap_memory()
+    has_zram = len(zram_devs) > 0 and sw.total > 0
+    sw_gb = sw.total / (1024 ** 3)
+    out.append(
+        KernelParamStatus(
+            key="zram",
+            title="Swap / ZRAM Compactado",
+            current=f"{sw_gb:.1f} GB ({'ZRAM ativo' if has_zram else 'Swap padrão'})" if sw.total > 0 else "Sem Swap",
+            recommended="ZRAM ativo (>= 4 GB)",
+            status="ok" if (has_zram or sw_gb >= 4.0) else "warn",
+            detail="Previne OOM kill quando jogo + navegador consomem muita RAM.",
+        )
+    )
+
+    # 4) CPU Scheduler / Governor
+    scx_state = _read_first_line(Path("/sys/kernel/sched_ext/state"))
+    scx_ops = _read_first_line(Path("/sys/kernel/sched_ext/root/ops"))
+    gov = _read_first_line(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")) or "N/D"
+    sched_desc = f"sched_ext: {scx_ops}" if (scx_state == "enabled" and scx_ops) else f"Governor: {gov}"
+    out.append(
+        KernelParamStatus(
+            key="scheduler",
+            title="Scheduler & Governor de CPU",
+            current=sched_desc,
+            recommended="schedutil / performance ou scx",
+            status="ok" if (scx_state == "enabled" or gov in ("schedutil", "performance", "powersave")) else "warn",
+            detail="Controla velocidade de reação dos clocks de CPU durante picos de renderização.",
+        )
+    )
+
+    # 5) Transparent HugePages
+    thp = _read_first_line(Path("/sys/kernel/mm/transparent_hugepage/enabled"))
+    out.append(
+        KernelParamStatus(
+            key="thp",
+            title="Transparent HugePages (THP)",
+            current=thp or "N/D",
+            recommended="[madvise] ou [always]",
+            status="ok" if ("[madvise]" in thp or "[always]" in thp) else "warn",
+            detail="Melhora alocação de páginas em jogos Unreal Engine e DXVK/VKD3D.",
+        )
+    )
+    return out
+
+
+def apply_recommended_kernel_params() -> tuple[bool, str]:
+    """Persist safe sysctl gaming parameters via pkexec without downgrading system stability."""
+    if not shutil.which("pkexec"):
+        return False, "pkexec não encontrado nesta distro."
+
+    lines = ["# Mod Sense gaming kernel tuning (revertível removendo este arquivo)"]
+    mmc_raw = _read_first_line(Path("/proc/sys/vm/max_map_count"))
+    try:
+        cur_mmc = int(mmc_raw)
+    except ValueError:
+        cur_mmc = 0
+    if cur_mmc < 1048576:
+        lines.append("vm.max_map_count = 1048576")
+    slm_raw = _read_first_line(Path("/proc/sys/kernel/split_lock_mitigate"))
+    if slm_raw and slm_raw != "0":
+        lines.append("kernel.split_lock_mitigate = 0")
+
+    if len(lines) == 1:
+        return True, "Todos os parâmetros sysctl recomendados já estão otimizados!"
+
+    content = "\n".join(lines) + "\n"
+    script = (
+        "set -e\n"
+        "cat <<'EOF' > /etc/sysctl.d/99-mod-sense-gaming.conf\n"
+        f"{content}"
+        "EOF\n"
+        "sysctl --system >/dev/null\n"
+    )
+    res = subprocess.run(["pkexec", "sh", "-c", script], capture_output=True, text=True, timeout=25.0)
+    if res.returncode == 0:
+        return True, "Tunings de kernel aplicados em /etc/sysctl.d/99-mod-sense-gaming.conf!"
+    return False, res.stderr.strip() or "Autenticação cancelada."
+
+
+# ---------------- Gamer Cleaner (Shader Caches, Logs & Orphan Prefixes) ---------------- #
+
+
+@dataclass
+class GamerCleanTarget:
+    key: str
+    title: str
+    description: str
+    paths: list[Path] = field(default_factory=list)
+    default_checked: bool = True
+    size_bytes: int = 0
+    file_count: int = 0
+    available: bool = False
+
+
+def _collect_all_installed_steam_appids() -> set[str]:
+    installed: set[str] = set(IGNORED_APPIDS)
+    for root in find_steam_roots():
+        for lib in _find_library_paths(root):
+            sa = lib / "steamapps"
+            if not sa.exists():
+                continue
+            for acf in sa.glob("appmanifest_*.acf"):
+                m = re.match(r"appmanifest_(\d+)\.acf", acf.name)
+                if m:
+                    installed.add(m.group(1))
+    return installed
+
+
+def scan_gamer_junk(games: list[SteamGame] | None = None) -> list[GamerCleanTarget]:
+    """Find Steam/Proton logs, driver shader caches, and truly orphan Proton compatdata prefixes."""
+    installed_ids = _collect_all_installed_steam_appids()
+    if games:
+        for g in games:
+            if g.appid.isdigit():
+                installed_ids.add(g.appid)
+
+    orphan_compat: list[Path] = []
+    orphan_shaders: list[Path] = []
+    all_shadercaches: list[Path] = []
+    steam_logs: list[Path] = []
+
+    for root in find_steam_roots():
+        logs_d = root / "logs"
+        if logs_d.exists():
+            steam_logs.extend(p for p in logs_d.glob("*.log*"))
+        for lib in _find_library_paths(root):
+            sa = lib / "steamapps"
+            cd = sa / "compatdata"
+            if cd.exists():
+                for sub in sorted(cd.iterdir()):
+                    if sub.is_dir() and sub.name.isdigit() and sub.name not in installed_ids:
+                        orphan_compat.append(sub)
+            sc = sa / "shadercache"
+            if sc.exists():
+                for sub in sorted(sc.iterdir()):
+                    if sub.is_dir():
+                        all_shadercaches.append(sub)
+                        if sub.name.isdigit() and sub.name not in installed_ids:
+                            orphan_shaders.append(sub)
+
+    for p in Path.home().glob("steam-*.log"):
+        steam_logs.append(p)
+
+    driver_caches = [
+        Path.home() / ".cache/nvidia/GLCache",
+        Path.home() / ".nv/ComputeCache",
+        Path.home() / ".cache/mesa_shader_cache",
+        Path.home() / ".cache/mesa_shader_cache_db",
+        Path.home() / ".cache/radv_builtin_shaders",
+    ]
+    driver_caches = [p for p in driver_caches if p.exists()]
+
+    targets = [
+        GamerCleanTarget(
+            key="steam_logs",
+            title="Logs da Steam / Proton",
+            description="Arquivos .log em ~/.local/share/Steam/logs e ~/steam-*.log.",
+            paths=steam_logs,
+            default_checked=True,
+        ),
+        GamerCleanTarget(
+            key="orphan_shaders",
+            title="Shader Caches de Jogos Desinstalados",
+            description="Pastas steamapps/shadercache de AppIDs que não estão mais instalados.",
+            paths=orphan_shaders,
+            default_checked=True,
+        ),
+        GamerCleanTarget(
+            key="driver_shaders",
+            title="Cache de Shaders do Driver GPU (NVIDIA/Mesa)",
+            description="GLCache / ComputeCache / Mesa shader cache (recriado automaticamente ao abrir jogos).",
+            paths=driver_caches,
+            default_checked=False,
+        ),
+        GamerCleanTarget(
+            key="orphan_compatdata",
+            title="Prefixos Proton Órfãos (compatdata)",
+            description="Prefixos Wine/Proton sem appmanifest correspondente (revise antes se tiver jogos non-Steam aqui).",
+            paths=orphan_compat,
+            default_checked=False,
+        ),
+        GamerCleanTarget(
+            key="all_steam_shaders",
+            title="Todo Shader Cache Steam (inclui jogos instalados)",
+            description="Força recompilação limpa de Vulkan/DXVK dos jogos Steam; útil apenas se houver corrupção gráfica.",
+            paths=all_shadercaches,
+            default_checked=False,
+        ),
+    ]
+
+    for t in targets:
+        total = 0
+        files = 0
+        for p in t.paths:
+            if not p.exists():
+                continue
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                    files += 1
+                except OSError:
+                    pass
+                continue
+            for dp, _dn, fns in os.walk(p):
+                for fn in fns:
+                    fp = Path(dp) / fn
+                    try:
+                        if not fp.is_symlink():
+                            total += fp.stat().st_size
+                            files += 1
+                    except OSError:
+                        pass
+        t.size_bytes = total
+        t.file_count = files
+        t.available = len(t.paths) > 0 and (total > 0 or files > 0)
+    return targets
+
+
+def clean_gamer_targets(targets: list[GamerCleanTarget]) -> tuple[int, int, list[str]]:
+    freed = 0
+    removed = 0
+    notes: list[str] = []
+    for t in targets:
+        for p in t.paths:
+            if not p.exists():
+                continue
+            try:
+                if p.is_file():
+                    sz = p.stat().st_size
+                    p.unlink(missing_ok=True)
+                    freed += sz
+                    removed += 1
+                elif p.is_dir():
+                    for dp, _dn, fns in os.walk(p):
+                        for fn in fns:
+                            fp = Path(dp) / fn
+                            try:
+                                if not fp.is_symlink():
+                                    freed += fp.stat().st_size
+                                    removed += 1
+                            except OSError:
+                                pass
+                    shutil.rmtree(p, ignore_errors=True)
+            except Exception as exc:
+                notes.append(f"{t.title}: {exc}")
+    return freed, removed, notes

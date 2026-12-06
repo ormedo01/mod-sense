@@ -1,0 +1,213 @@
+/* Mod Sense — Adaptive Dark & Light Glassmorphism Theme (GTK4 + Libadwaita) */
+
+/* Atmospheric layered backdrop so frosted glass cards pop with depth */
+window.ms-theme-dark {
+  background-image:
+    radial-gradient(ellipse at 15% 10%, rgba(46, 194, 126, 0.12) 0%, rgba(46, 194, 126, 0) 50%),
+    radial-gradient(ellipse at 85% 15%, rgba(53, 132, 228, 0.16) 0%, rgba(53, 132, 228, 0) 55%),
+    radial-gradient(ellipse at 50% 95%, rgba(145, 65, 172, 0.12) 0%, rgba(145, 65, 172, 0) 55%),
+    linear-gradient(165deg, #0d121b 0%, #121824 52%, #0e1622 100%);
+}
+
+window.ms-theme-light {
+  background-image:
+    radial-gradient(ellipse at 12% 8%, rgba(46, 194, 126, 0.14) 0%, rgba(46, 194, 126, 0) 48%),
+    radial-gradient(ellipse at 88% 12%, rgba(53, 132, 228, 0.16) 0%, rgba(53, 132, 228, 0) 52%),
+    radial-gradient(ellipse at 50% 95%, rgba(129, 61, 156, 0.08) 0%, rgba(129, 61, 156, 0) 55%),
+    linear-gradient(165deg, #edf3fb 0%, #e4ecf7 50%, #eff5fc 100%);
+}
+
+window.ms-theme-dark headerbar {
+  background-image: linear-gradient(180deg, rgba(28, 35, 49, 0.78), rgba(20, 25, 36, 0.72));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+}
+
+window.ms-theme-light headerbar {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(244, 248, 255, 0.68));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 4px 16px rgba(32, 60, 105, 0.08);
+}
+
+/* Frosted Glass Cards */
+.ms-theme-dark .ms-card {
+  background-image: linear-gradient(145deg, rgba(36, 44, 60, 0.62), rgba(22, 27, 38, 0.50));
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  padding: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+.ms-theme-light .ms-card {
+  background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.76), rgba(242, 247, 255, 0.56));
+  border: 1px solid rgba(255, 255, 255, 0.90);
+  border-radius: 18px;
+  padding: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 8px 24px rgba(30, 62, 110, 0.09);
+}
+
+.ms-theme-dark .ms-card-accent {
+  background-image: linear-gradient(145deg, rgba(36, 98, 172, 0.28), rgba(24, 52, 82, 0.36));
+  border: 1px solid rgba(98, 160, 234, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(153, 193, 241, 0.25),
+    0 10px 30px rgba(26, 95, 180, 0.18);
+}
+
+.ms-theme-light .ms-card-accent {
+  background-image: linear-gradient(145deg, rgba(226, 241, 255, 0.85), rgba(212, 233, 255, 0.68));
+  border: 1px solid rgba(53, 132, 228, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 8px 24px rgba(53, 132, 228, 0.12);
+}
+
+.ms-title {
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.ms-section-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.ms-muted {
+  opacity: 0.74;
+  font-size: 12px;
+}
+
+.ms-kpi {
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-pill {
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: alpha(@accent_color, 0.18);
+  border: 1px solid alpha(@accent_color, 0.25);
+  color: @accent_color;
+}
+
+.ms-pill-ok {
+  background-color: rgba(46, 194, 126, 0.18);
+  border-color: rgba(46, 194, 126, 0.35);
+  color: #2ec27e;
+}
+
+.ms-theme-light .ms-pill-ok {
+  color: #1c7c50;
+}
+
+.ms-pill-warn {
+  background-color: rgba(229, 165, 10, 0.18);
+  border-color: rgba(229, 165, 10, 0.35);
+  color: #e5a50a;
+}
+
+.ms-theme-light .ms-pill-warn {
+  color: #9c6a00;
+}
+
+.ms-pill-danger {
+  background-color: rgba(224, 27, 36, 0.18);
+  border-color: rgba(224, 27, 36, 0.35);
+  color: #f66151;
+}
+
+.ms-theme-light .ms-pill-danger {
+  color: #c01c28;
+}
+
+.ms-pill-muted {
+  background-color: alpha(@view_fg_color, 0.09);
+  border-color: alpha(@view_fg_color, 0.14);
+  color: alpha(@view_fg_color, 0.78);
+}
+
+.ms-cover {
+  border-radius: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+.ms-theme-dark .ms-game-row {
+  border-radius: 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.02));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.ms-theme-light .ms-game-row {
+  border-radius: 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.65), rgba(238, 244, 255, 0.45));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 8px rgba(30, 62, 110, 0.05);
+}
+
+.ms-code {
+  font-family: monospace;
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid alpha(@borders, 0.45);
+  background-color: alpha(@view_fg_color, 0.06);
+}
+
+.ms-ai-user {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background-image: linear-gradient(135deg, rgba(53, 132, 228, 0.24), rgba(53, 132, 228, 0.12));
+  border: 1px solid rgba(98, 160, 234, 0.35);
+}
+
+.ms-ai-bot {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background-color: alpha(@card_bg_color, 0.72);
+  border: 1px solid alpha(@borders, 0.65);
+}
+
+.navigation-sidebar {
+  background-color: transparent;
+}
+
+.ms-theme-dark .ms-mode-btn:checked {
+  background-image: linear-gradient(145deg, rgba(46, 194, 126, 0.22), rgba(53, 132, 228, 0.20));
+  border: 1px solid rgba(46, 194, 126, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(143, 240, 164, 0.28),
+    0 10px 26px rgba(46, 194, 126, 0.16);
+}
+
+.ms-theme-light .ms-mode-btn:checked {
+  background-image: linear-gradient(145deg, rgba(220, 248, 234, 0.90), rgba(220, 236, 255, 0.80));
+  border: 1px solid rgba(28, 124, 80, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 8px 22px rgba(28, 124, 80, 0.14);
+}
+
+menubutton.ms-mode-pill > button {
+  border-radius: 999px;
+  padding: 2px 11px;
+  min-height: 24px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: rgba(46, 194, 126, 0.18);
+  border: 1px solid rgba(46, 194, 126, 0.35);
+  color: #2ec27e;
+}
+
+.ms-theme-light menubutton.ms-mode-pill > button {
+  color: #1c7c50;
+}

@@ -1,0 +1,36 @@
+# Maintainer: Felipe Ormedo <modsense@local>
+pkgname=mod-sense
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Linux Gaming Hardware Monitor (Pie Charts), Safe Fan Curve, Power Profiles, Steam Launcher, Mod Manager & OpenCode/OpenRouter AI Optimizer"
+arch=('any')
+license=('MIT')
+depends=(
+  'python'
+  'python-gobject'
+  'python-cairo'
+  'python-psutil'
+  'gtk4'
+  'libadwaita'
+  'lm_sensors'
+  'pciutils'
+)
+optdepends=(
+  'nvidia-utils: NVIDIA GPU telemetry and TGP monitoring'
+  'power-profiles-daemon: powerprofilesctl integration'
+  'steam: Steam library scanning and game launching'
+)
+
+package() {
+  cd "$startdir/../.."
+  install -dm755 "$pkgdir/usr/share/mod-sense" "$pkgdir/usr/bin"
+  cp -r mod_sense packs bin assets "$pkgdir/usr/share/mod-sense/"
+  chmod +x "$pkgdir/usr/share/mod-sense/bin/mod-sense" "$pkgdir/usr/share/mod-sense/bin/mod-sense-launch"
+  ln -sf /usr/share/mod-sense/bin/mod-sense "$pkgdir/usr/bin/mod-sense"
+  ln -sf /usr/share/mod-sense/bin/mod-sense-launch "$pkgdir/usr/bin/mod-sense-launch"
+  install -Dm644 assets/mod-sense.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mod-sense.svg"
+  for sz in 512 256 128 64 48; do
+    install -Dm644 "assets/icons/mod-sense-${sz}.png" "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/mod-sense.png"
+  done
+  install -Dm644 assets/mod-sense.desktop "$pkgdir/usr/share/applications/mod-sense.desktop"
+}

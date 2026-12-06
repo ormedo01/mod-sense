@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Packaging build outputs
+packaging/arch/pkg/
+packaging/arch/src/
+packaging/arch/*.pkg.tar.zst
+packaging/deb/build/
+packaging/deb/*.deb
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*~

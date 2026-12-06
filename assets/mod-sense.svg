@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1a5fb4"/>
+      <stop offset="55%" stop-color="#2ec27e"/>
+      <stop offset="100%" stop-color="#613583"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#62a0ea"/>
+      <stop offset="100%" stop-color="#57e389"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#181b22"/>
+  <rect x="11" y="11" width="106" height="106" rx="25" fill="none" stroke="url(#bg)" stroke-width="4"/>
+  <!-- Gauge Arc -->
+  <circle cx="64" cy="64" r="36" fill="none" stroke="#2d3340" stroke-width="10"/>
+  <path d="M 64 28 A 36 36 0 1 1 32 82" fill="none" stroke="url(#ring)" stroke-width="10" stroke-linecap="round"/>
+  <!-- Fan Blades / Mod Core -->
+  <circle cx="64" cy="64" r="9" fill="#ffffff"/>
+  <path d="M64 46 C71 46 74 53 68 58 C65 55 61 55 58 58 C54 53 57 46 64 46 Z" fill="#57e389"/>
+  <path d="M80 73 C77 79 69 78 68 71 C72 70 74 66 73 62 C79 61 83 67 80 73 Z" fill="#62a0ea"/>
+  <path d="M48 73 C45 67 49 61 55 62 C54 66 56 70 60 71 C59 78 51 79 48 73 Z" fill="#99c1f1"/>
+</svg>

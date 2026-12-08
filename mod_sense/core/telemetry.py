@@ -31,6 +31,7 @@ class ActiveGameUsage:
     vram_mb: Optional[float] = None
     gpu_pct: Optional[float] = None
     uptime_s: float = 0.0
+    likely_using_igpu: bool = False
 
 
 @dataclass
@@ -761,6 +762,12 @@ class TelemetryMonitor:
         s.mounts = mounts_info
 
         s.active_game = self._detect_active_game(now, vm.total / (1024 * 1024))
+        if s.active_game is not None and self.hw_info.igpu_name:
+            igpu_busy = s.igpu_pct if s.igpu_pct is not None else 0.0
+            dgpu_game = s.active_game.gpu_pct if s.active_game.gpu_pct is not None else 0.0
+            dgpu_sys = s.gpu_pct if s.gpu_pct is not None else 0.0
+            if igpu_busy >= 35.0 and dgpu_game <= 5.0 and dgpu_sys <= 15.0:
+                s.active_game.likely_using_igpu = True
 
         with self._lock:
             s.active_fan_target = self._active_fan_label

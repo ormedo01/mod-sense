@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import deque
 import os
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -238,15 +240,27 @@ def install_passwordless_permissions() -> tuple[bool, str]:
     user = os.environ.get("USER") or os.getlogin()
     tee_bin = shutil.which("tee") or "/usr/bin/tee"
     systemctl_bin = shutil.which("systemctl") or "/usr/bin/systemctl"
-    sudoers_line = (
-        f"{user} ALL=(ALL) NOPASSWD: "
-        f"{tee_bin} /sys/firmware/acpi/platform_profile, "
-        f"{tee_bin} /sys/module/linuwu_sense/drivers/platform\\:acer-wmi/acer-wmi/nitro_sense/fan_speed, "
-        f"{tee_bin} /sys/module/linuwu_sense/drivers/platform\\:acer-wmi/acer-wmi/nitro_sense/battery_limiter, "
-        f"{tee_bin} /sys/module/linuwu_sense/drivers/platform\\:acer-wmi/acer-wmi/nitro_sense/usb_charging, "
-        f"{systemctl_bin} reset-failed nvidia-powerd, "
-        f"{systemctl_bin} restart nvidia-powerd\n"
-    )
+    cpupower_bin = shutil.which("cpupower") or "/usr/bin/cpupower"
+    ryzenadj_bin = shutil.which("ryzenadj") or "/usr/bin/ryzenadj"
+    sudoers_entries = [
+        f"{tee_bin} /sys/firmware/acpi/platform_profile",
+        f"{tee_bin} /sys/module/linuwu_sense/drivers/platform\\:acer-wmi/acer-wmi/nitro_sense/fan_speed",
+        f"{tee_bin} /sys/module/linuwu_sense/drivers/platform\\:acer-wmi/acer-wmi/nitro_sense/battery_limiter",
+        f"{tee_bin} /sys/module/linuwu_sense/drivers/platform\\:acer-wmi/acer-wmi/nitro_sense/usb_charging",
+        f"{tee_bin} /sys/class/powercap/intel-rapl\\:0/constraint_0_power_limit_uw",
+        f"{tee_bin} /sys/class/powercap/intel-rapl\\:0/constraint_1_power_limit_uw",
+        f"{tee_bin} /sys/devices/system/cpu/cpufreq/boost",
+        f"{tee_bin} /sys/devices/system/cpu/intel_pstate/no_turbo",
+        f"{tee_bin} /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference",
+        f"{tee_bin} /sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq",
+        f"{tee_bin} /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor",
+        f"{cpupower_bin} -c all frequency-set -u *",
+        f"{cpupower_bin} -c all frequency-set -g *",
+        f"{ryzenadj_bin} --stapm-limit=* --slow-limit=* --fast-limit=* --tctl-temp=*",
+        f"{systemctl_bin} reset-failed nvidia-powerd",
+        f"{systemctl_bin} restart nvidia-powerd",
+    ]
+    sudoers_line = f"{user} ALL=(ALL) NOPASSWD: " + ", ".join(sudoers_entries) + "\n"
     udev_rule = (
         'SUBSYSTEM=="platform", KERNEL=="acer-wmi", '
         'RUN+="/bin/chgrp linuwu_sense /sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/nitro_sense/fan_speed", '
@@ -383,10 +397,13 @@ class FanCurveController:
         self._curve: dict[str, Any] = clamp_fan_curve("balanced", {})
         self._active = False
         self._hysteresis = True
+        self._sensor_mode = "smoothed"  # "smoothed" | "max" | "gpu_priority"
+        self._temp_hist: deque[tuple[Optional[float], Optional[float]]] = deque(maxlen=3)
         self._applied_pct = 0
         self._pending_up_pct: Optional[int] = None
         self._pending_up_count = 0
         self._last_written = ""
+        self._last_write_ts = 0.0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._backend = detect_fan_backend()
@@ -398,13 +415,22 @@ class FanCurveController:
     def get_backend(self) -> dict[str, Any]:
         return self._backend
 
-    def update_curve(self, mode_key: str, curve: dict[str, Any], active: bool, hysteresis: Optional[bool] = None) -> None:
+    def update_curve(
+        self,
+        mode_key: str,
+        curve: dict[str, Any],
+        active: bool,
+        hysteresis: Optional[bool] = None,
+        sensor_mode: Optional[str] = None,
+    ) -> None:
         with self._lock:
             self._mode_key = mode_key
             self._curve = clamp_fan_curve(mode_key, curve)
             self._active = active
             if hysteresis is not None:
                 self._hysteresis = bool(hysteresis)
+            if sensor_mode in ("smoothed", "max", "gpu_priority"):
+                self._sensor_mode = sensor_mode
             self._pending_up_pct = None
             self._pending_up_count = 0
         if not active:
@@ -426,11 +452,14 @@ class FanCurveController:
         kind = self._backend["kind"]
         if kind == "linuwu_sense":
             val = "0,0" if pct <= 0 else f"{pct},{pct}"
-            if val == self._last_written:
+            now_mono = time.monotonic()
+            # Re-assert active fan duty every ~7.5s so Acer EC dynamic boost cannot override it silently
+            if val == self._last_written and (pct <= 0 or (now_mono - self._last_write_ts) < 7.5):
                 return True
             ok, _ = _write_sysfs_privileged(LINUWU_FAN_FILE, val)
             if ok:
                 self._last_written = val
+                self._last_write_ts = now_mono
             return ok
         if kind == "hwmon_pwm":
             hw = Path(self._backend["path"])
@@ -501,11 +530,40 @@ class FanCurveController:
 
     def _restore_auto(self) -> None:
         self._last_written = ""
+        self._last_write_ts = 0.0
         self._applied_pct = 0
         self._pending_up_pct = None
         self._pending_up_count = 0
         self._write_fan_pct(0)
         self._on_target("Auto (EC)")
+
+    def _effective_temps(
+        self,
+        cpu_temp: Optional[float],
+        gpu_temp: Optional[float],
+        curve: dict[str, Any],
+        sensor_mode: str,
+    ) -> tuple[Optional[float], Optional[float]]:
+        """Select effective temperatures (keeping raw temperatures for instant fail-safe)."""
+        self._temp_hist.append((cpu_temp, gpu_temp))
+        fs_cpu = min(FAILSAFE_MAX_CPU_C, curve.get("failsafe_cpu_c", FAILSAFE_MAX_CPU_C))
+        fs_gpu = min(FAILSAFE_MAX_GPU_C, curve.get("failsafe_gpu_c", FAILSAFE_MAX_GPU_C))
+        # Always trigger fail-safe instantaneously from raw reading
+        if (cpu_temp is not None and cpu_temp >= fs_cpu) or (gpu_temp is not None and gpu_temp >= fs_gpu):
+            return cpu_temp, gpu_temp
+
+        if sensor_mode == "gpu_priority":
+            eff_cpu = cpu_temp if (cpu_temp is not None and cpu_temp >= 84.0) else None
+            return eff_cpu, gpu_temp
+
+        if sensor_mode == "smoothed":
+            cpus = [c for c, _ in self._temp_hist if c is not None]
+            gpus = [g for _, g in self._temp_hist if g is not None]
+            avg_cpu = (sum(cpus) / len(cpus)) if cpus else cpu_temp
+            avg_gpu = (sum(gpus) / len(gpus)) if gpus else gpu_temp
+            return avg_cpu, avg_gpu
+
+        return cpu_temp, gpu_temp
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -514,11 +572,13 @@ class FanCurveController:
                 mode_key = self._mode_key
                 curve = dict(self._curve)
                 hyst = self._hysteresis
+                smode = self._sensor_mode
             if active:
                 sample = self._get_sample()
-                raw_pct, raw_label = compute_target_fan_pct(sample.cpu_temp_c, sample.gpu_temp_c, curve, mode_key)
+                eff_cpu, eff_gpu = self._effective_temps(sample.cpu_temp_c, sample.gpu_temp_c, curve, smode)
+                raw_pct, raw_label = compute_target_fan_pct(eff_cpu, eff_gpu, curve, mode_key)
                 pct, label = self._apply_hysteresis(
-                    raw_pct, raw_label, sample.cpu_temp_c, sample.gpu_temp_c, curve, hyst
+                    raw_pct, raw_label, eff_cpu, eff_gpu, curve, hyst
                 )
                 ok = self._write_fan_pct(pct)
                 if ok:

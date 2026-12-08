@@ -33,6 +33,8 @@ for root in CANDIDATE_ROOTS:
         break
 
 from mod_sense.config import CONFIG_FILE, load_config
+from mod_sense.core.cpu_power import CpuPowerController
+from mod_sense.core.gamer_extras import prioritize_game_pid
 from mod_sense.core.power_fan import (
     apply_power_mode,
     compute_target_fan_pct,
@@ -85,6 +87,10 @@ def main() -> int:
     auto_dwmapi = bool(gcfg.get("auto_dwmapi", True))
     use_mangohud = bool(gcfg.get("mangohud", False))
     use_gamemode = bool(gcfg.get("gamemode", False))
+    use_ntsync = bool(gcfg.get("ntsync", True))
+    use_nvapi = bool(gcfg.get("nvapi", True))
+    use_nvcache = bool(gcfg.get("nv_shader_cache", True))
+    prioritize_proc = bool(cfg.get("prioritize_game_process", True))
     try:
         fps_limit = int(gcfg.get("fps_limit", 0) or 0)
     except (TypeError, ValueError):
@@ -96,8 +102,23 @@ def main() -> int:
 
     stop_event = threading.Event()
     fan_thread: threading.Thread | None = None
+    cpu_ctrl: CpuPowerController | None = None
     fan_backend = detect_fan_backend()
     gui_owns_control = _is_gui_running()
+
+    if not gui_owns_control:
+        eff_cpu = dict(cfg.get("cpu_power", {}).get(power_mode, {}))
+        try:
+            g_tdp = int(gcfg.get("cpu_tdp_watts", 0) or 0)
+        except (TypeError, ValueError):
+            g_tdp = 0
+        if g_tdp > 0:
+            eff_cpu["enabled"] = True
+            eff_cpu["tdp_watts"] = g_tdp
+        if eff_cpu.get("enabled", False):
+            cpu_ctrl = CpuPowerController()
+            cpu_ctrl.update_settings(eff_cpu, apply_now=True, allow_pkexec=False)
+            cpu_ctrl.start()
 
     if use_fan_curve and fan_backend["kind"] == "linuwu_sense" and not gui_owns_control:
         monitor = TelemetryMonitor()
@@ -149,6 +170,16 @@ def main() -> int:
     if dxvk_cache:
         env["DXVK_STATE_CACHE"] = "1"
 
+    if use_ntsync:
+        env["PROTON_USE_NTSYNC"] = "1"
+
+    if use_nvapi:
+        env["PROTON_ENABLE_NVAPI"] = "1"
+
+    if use_nvcache:
+        env["__GL_SHADER_DISK_CACHE_SIZE"] = "10737418240"
+        env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"] = "1"
+
     if use_mangohud:
         env["MANGOHUD"] = "1"
 
@@ -166,6 +197,8 @@ def main() -> int:
 
     def cleanup() -> None:
         stop_event.set()
+        if cpu_ctrl is not None:
+            cpu_ctrl.stop()
         if fan_thread:
             fan_thread.join(timeout=2.0)
         if not gui_owns_control and not _is_gui_running():
@@ -178,6 +211,8 @@ def main() -> int:
 
     try:
         proc = subprocess.Popen(final_cmd, env=env)
+        if prioritize_proc:
+            prioritize_game_pid(proc.pid)
 
         def forward_sig(signum: int, _frame: object) -> None:
             proc.send_signal(signum)

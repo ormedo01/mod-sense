@@ -13,6 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Gdk, Gtk, Pango
 
 from mod_sense.config import POWER_MODES
+from mod_sense.core.cpu_power import detect_cpu_power_profile
 from mod_sense.core.gamer_extras import (
     SaveSnapshot,
     create_save_snapshot,
@@ -22,7 +23,7 @@ from mod_sense.core.gamer_extras import (
     restore_save_snapshot,
 )
 from mod_sense.core.mod_manager import list_installed_mods
-from mod_sense.core.power_fan import FanCurveController, apply_power_mode
+from mod_sense.core.power_fan import FanCurveController
 from mod_sense.core.steam_library import (
     SteamGame,
     apply_steam_launch_options,
@@ -178,12 +179,16 @@ class GamesPage(Gtk.Box):
         self.play_btn.connect("clicked", self._on_play_clicked)
         self.mods_btn = Gtk.Button(label="Gerenciar Mods")
         self.mods_btn.connect("clicked", self._on_open_mods_clicked)
+        self.protondb_btn = Gtk.Button(label="ProtonDB")
+        self.protondb_btn.set_tooltip_text("Abrir relatório de compatibilidade no ProtonDB")
+        self.protondb_btn.connect("clicked", self._on_open_protondb)
         self.running_pill = Gtk.Label(label="")
         self.running_pill.add_css_class("ms-pill")
         self.running_pill.add_css_class("ms-pill-warn")
         self.running_pill.set_visible(False)
         btn_row.append(self.play_btn)
         btn_row.append(self.mods_btn)
+        btn_row.append(self.protondb_btn)
         btn_row.append(self.running_pill)
 
         info_col.append(title_row)
@@ -218,6 +223,28 @@ class GamesPage(Gtk.Box):
         self.ue4ss_sw = self._add_switch_row(cfg_card, "Auto-injetar dwmapi.dll (UE4SS/Mods) se presente", self._on_cfg_changed)
         self.mangohud_sw = self._add_switch_row(cfg_card, "Ativar HUD MangoHud na tela (MANGOHUD=1)", self._on_cfg_changed)
         self.gamemode_sw = self._add_switch_row(cfg_card, "Ativar Feral GameMode (gamemoderun / prioridade CPU+I/O)", self._on_cfg_changed)
+        self.ntsync_sw = self._add_switch_row(cfg_card, "Ativar PROTON_USE_NTSYNC=1 (sincronização moderna / menos latência)", self._on_cfg_changed)
+        self.nvapi_sw = self._add_switch_row(cfg_card, "Ativar PROTON_ENABLE_NVAPI=1 (DLSS / NVIDIA Reflex no Proton)", self._on_cfg_changed)
+        self.nvcache_sw = self._add_switch_row(cfg_card, "Cache estendido de Shaders NVIDIA (10 GB, evita re-compilação)", self._on_cfg_changed)
+
+        # Per-game CPU TDP limit (W)
+        self._cpu_prof = detect_cpu_power_profile()
+        tdp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        tdp_lbl = Gtk.Label(
+            label=f"Limite TDP CPU exclusivo do jogo (W) — 0 usa padrão do modo ({self._cpu_prof.min_w}–{self._cpu_prof.max_w}W)",
+            xalign=0,
+        )
+        tdp_lbl.set_wrap(True)
+        tdp_lbl.set_hexpand(True)
+        self.cpu_tdp_spin = Gtk.SpinButton.new_with_range(0, max(15, self._cpu_prof.max_w), 1)
+        self.cpu_tdp_spin.set_value(0)
+        self.cpu_tdp_spin.set_tooltip_text(
+            f"0 = usa o TDP do modo de energia selecionado. Faixa segura do {self._cpu_prof.model_name}: {self._cpu_prof.min_w}W–{self._cpu_prof.max_w}W."
+        )
+        self.cpu_tdp_spin.connect("value-changed", self._on_cfg_changed)
+        tdp_row.append(tdp_lbl)
+        tdp_row.append(self.cpu_tdp_spin)
+        cfg_card.append(tdp_row)
 
         # FPS Limit (DXVK_FRAME_RATE)
         fps_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -395,6 +422,10 @@ class GamesPage(Gtk.Box):
                 "auto_dwmapi": True,
                 "mangohud": False,
                 "gamemode": False,
+                "ntsync": True,
+                "nvapi": True,
+                "nv_shader_cache": True,
+                "cpu_tdp_watts": 0,
                 "fps_limit": 0,
                 "extra_args": "",
             }
@@ -411,6 +442,7 @@ class GamesPage(Gtk.Box):
         self.engine_chip.set_text(g.engine)
         self.size_chip.set_text(f"{sz_gb:.1f} GB" if sz_gb > 0 else "N/D")
         self.steam_card.set_visible(g.source == "Steam")
+        self.protondb_btn.set_visible(g.source == "Steam")
         if n_mods > 0:
             self.mods_badge.set_text(f"{n_mods} mod ativo" if n_mods == 1 else f"{n_mods} mods ativos")
             self.mods_badge.remove_css_class("ms-pill-muted")
@@ -439,6 +471,11 @@ class GamesPage(Gtk.Box):
         self.ue4ss_sw.set_active(bool(gc.get("auto_dwmapi", True)))
         self.mangohud_sw.set_active(bool(gc.get("mangohud", False)))
         self.gamemode_sw.set_active(bool(gc.get("gamemode", False)))
+        self.ntsync_sw.set_active(bool(gc.get("ntsync", True)))
+        self.nvapi_sw.set_active(bool(gc.get("nvapi", True)))
+        self.nvcache_sw.set_active(bool(gc.get("nv_shader_cache", True)))
+        raw_tdp = int(gc.get("cpu_tdp_watts", 0) or 0)
+        self.cpu_tdp_spin.set_value(max(0, min(self._cpu_prof.max_w, raw_tdp)))
         fps_val = int(gc.get("fps_limit", 0) or 0)
         self.fps_combo.set_selected(self._fps_values.index(fps_val) if fps_val in self._fps_values else 0)
         self.extra_args_entry.set_text(str(gc.get("extra_args", "")))
@@ -519,6 +556,13 @@ class GamesPage(Gtk.Box):
         gc["auto_dwmapi"] = self.ue4ss_sw.get_active()
         gc["mangohud"] = self.mangohud_sw.get_active()
         gc["gamemode"] = self.gamemode_sw.get_active()
+        gc["ntsync"] = self.ntsync_sw.get_active()
+        gc["nvapi"] = self.nvapi_sw.get_active()
+        gc["nv_shader_cache"] = self.nvcache_sw.get_active()
+        tdp_val = int(self.cpu_tdp_spin.get_value())
+        if tdp_val > 0:
+            tdp_val = max(self._cpu_prof.min_w, min(self._cpu_prof.max_w, tdp_val))
+        gc["cpu_tdp_watts"] = tdp_val
         fps_i = self.fps_combo.get_selected()
         if 0 <= fps_i < len(self._fps_values):
             gc["fps_limit"] = self._fps_values[fps_i]
@@ -548,6 +592,16 @@ class GamesPage(Gtk.Box):
         if self._selected and self._selected.install_dir.exists():
             subprocess.Popen(["xdg-open", str(self._selected.install_dir)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _on_open_protondb(self, _btn: Gtk.Button) -> None:
+        if self._selected and self._selected.source == "Steam":
+            url = f"https://www.protondb.com/app/{self._selected.appid}"
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def reload_from_cfg(self) -> None:
+        """Refresh detail widgets after an external configuration import."""
+        if self._selected is not None:
+            self._populate_detail(self._selected)
+
     def update_launch_lock(self, active_game: Any, pending_name: str | None) -> None:
         """Block starting another game while a game is starting or currently running."""
         if active_game is not None:
@@ -574,14 +628,6 @@ class GamesPage(Gtk.Box):
     def _on_play_clicked(self, _btn: Gtk.Button) -> None:
         if not self._selected or self._launch_locked:
             return
-        gc = self._get_game_cfg(self._selected.appid)
-        pm = gc.get("power_mode", "balanced")
-        apply_power_mode(pm, allow_pkexec=False)
-        if gc.get("fan_curve", True):
-            self.cfg["power_mode"] = pm
-            self.cfg["fan_daemon_active"] = True
-            self.fan_ctrl.update_curve(pm, self.cfg["fan_curves"][pm], True)
-            self.on_save_cfg()
         self.on_game_launching(self._selected.appid, self._selected.name)
         ok, msg = launch_game(self._selected)
         if not ok:

@@ -77,6 +77,33 @@ DEFAULT_CURVES = {
     },
 }
 
+DEFAULT_CPU_POWER: dict[str, dict[str, Any]] = {
+    "eco": {
+        "enabled": False,
+        "tdp_watts": 20,
+        "tctl_temp_c": 78,
+        "max_clock_mhz": 0,
+        "boost_enabled": False,
+        "epp": "balance_power",
+    },
+    "balanced": {
+        "enabled": False,
+        "tdp_watts": 30,
+        "tctl_temp_c": 82,
+        "max_clock_mhz": 0,
+        "boost_enabled": True,
+        "epp": "balance_performance",
+    },
+    "performance": {
+        "enabled": False,
+        "tdp_watts": 35,
+        "tctl_temp_c": 85,
+        "max_clock_mhz": 0,
+        "boost_enabled": True,
+        "epp": "balance_performance",
+    },
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "terms_accepted": False,
     "terms_version": "1.0",
@@ -85,9 +112,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "power_mode": "balanced",
     "fan_daemon_active": False,
     "fan_hysteresis": True,
+    "fan_sensor_mode": "smoothed",  # "smoothed" | "max" | "gpu_priority"
     "fan_curves": copy.deepcopy(DEFAULT_CURVES),
+    "cpu_power": copy.deepcopy(DEFAULT_CPU_POWER),
     "auto_game_mode": True,
     "always_start_balanced": True,
+    "inhibit_suspend_in_game": True,
+    "prioritize_game_process": True,
+    "show_preflight_on_startup": True,
     "mangohud_preset": "compact",
     "minimize_to_tray": True,
     "autostart": False,
@@ -206,3 +238,45 @@ def save_secrets(secrets: dict[str, str]) -> None:
         os.chmod(SECRETS_FILE, 0o600)
     except OSError:
         pass
+
+
+def export_profile_bundle(cfg: dict[str, Any], dest_path: Path) -> tuple[bool, str]:
+    """Export Mod Sense profile settings (curves, CPU limits, game profiles) excluding API secrets."""
+    try:
+        clean = copy.deepcopy(cfg)
+        for k in ("api_key", "openrouter_api_key", "custom_api_key", "secrets", "token"):
+            clean.pop(k, None)
+        if isinstance(clean.get("ai"), dict):
+            for k in ("api_key", "openrouter_api_key", "custom_api_key", "token"):
+                clean["ai"].pop(k, None)
+        for m in POWER_MODES:
+            clean["fan_curves"][m] = clamp_fan_curve(m, clean.get("fan_curves", {}).get(m, {}))
+        payload = {
+            "schema": "mod-sense-profile-v1",
+            "config": clean,
+        }
+        dest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        return True, f"Perfil exportado com sucesso para {dest_path.name}."
+    except Exception as exc:
+        return False, f"Falha ao exportar perfil: {exc}"
+
+
+def import_profile_bundle(src_path: Path, current_cfg: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+    """Import a previously exported Mod Sense profile bundle safely."""
+    try:
+        raw = json.loads(src_path.read_text(encoding="utf-8"))
+        incoming = raw.get("config") if (isinstance(raw, dict) and raw.get("schema") == "mod-sense-profile-v1") else raw
+        if not isinstance(incoming, dict):
+            return False, "Arquivo de perfil inválido.", current_cfg
+        merged = _deep_merge(DEFAULT_CONFIG, incoming)
+        # Preserve acceptance state & local terms metadata
+        for tk in ("terms_accepted", "terms_version", "terms_accepted_at"):
+            if tk in current_cfg:
+                merged[tk] = current_cfg[tk]
+        if merged.get("power_mode") not in POWER_MODES:
+            merged["power_mode"] = "balanced"
+        for m in POWER_MODES:
+            merged["fan_curves"][m] = clamp_fan_curve(m, merged.get("fan_curves", {}).get(m, {}))
+        return True, f"Perfil importado de {src_path.name} com sucesso!", merged
+    except Exception as exc:
+        return False, f"Falha ao importar perfil: {exc}", current_cfg

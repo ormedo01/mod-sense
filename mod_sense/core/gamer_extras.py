@@ -689,3 +689,76 @@ def clean_gamer_targets(targets: list[GamerCleanTarget]) -> tuple[int, int, list
             except Exception as exc:
                 notes.append(f"{t.title}: {exc}")
     return freed, removed, notes
+
+
+# ---------------- Gaming Focus (Suspend Inhibitor & Process Priority) ---------------- #
+
+
+class InhibitController:
+    """Hold a lightweight systemd-inhibit lock while a game is running."""
+
+    def __init__(self) -> None:
+        self._proc: Optional[subprocess.Popen[bytes]] = None
+
+    @property
+    def is_active(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def acquire(self, reason: str = "Jogo ativo no Mod Sense") -> bool:
+        if self.is_active:
+            return True
+        inh_bin = shutil.which("systemd-inhibit")
+        if not inh_bin:
+            return False
+        try:
+            self._proc = subprocess.Popen(
+                [inh_bin, "--what=idle:sleep", "--who=Mod Sense", f"--why={reason}", "--mode=block", "sleep", "infinity"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except Exception:
+            self._proc = None
+            return False
+
+    def release(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+
+
+def prioritize_game_pid(main_pid: int) -> tuple[bool, str]:
+    """Boost CPU nice/I/O priority safely on the active game's main PID."""
+    if main_pid <= 1:
+        return False, "PID inválido."
+    notes: list[str] = []
+    ok_any = False
+    try:
+        proc = psutil.Process(main_pid)
+        try:
+            proc.nice(-4)
+            ok_any = True
+            notes.append("nice=-4")
+        except (psutil.AccessDenied, PermissionError, OSError):
+            try:
+                proc.nice(0)
+            except Exception:
+                pass
+        if hasattr(proc, "ionice") and hasattr(psutil, "IOPRIO_CLASS_BE"):
+            try:
+                proc.ionice(psutil.IOPRIO_CLASS_BE, 0)
+                ok_any = True
+                notes.append("ionice=BE/0")
+            except (psutil.AccessDenied, PermissionError, OSError):
+                pass
+    except psutil.NoSuchProcess:
+        return False, "Processo encerrado."
+    return ok_any, (", ".join(notes) if notes else "sem elevação de prioridade")
+

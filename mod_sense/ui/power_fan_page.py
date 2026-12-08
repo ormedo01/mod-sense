@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Callable
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gtk
+from gi.repository import Gio, Gtk
 
 from mod_sense.config import (
+    DEFAULT_CPU_POWER,
     DEFAULT_CURVES,
     FAILSAFE_MAX_CPU_C,
     FAILSAFE_MAX_GPU_C,
@@ -19,6 +21,13 @@ from mod_sense.config import (
     FAN_CURVE_STEPS,
     POWER_MODES,
     clamp_fan_curve,
+    export_profile_bundle,
+    import_profile_bundle,
+)
+from mod_sense.core.cpu_power import (
+    EPP_LABELS,
+    CpuPowerController,
+    clamp_cpu_power_cfg,
 )
 from mod_sense.core.power_fan import (
     FanCurveController,
@@ -45,15 +54,19 @@ class PowerFanPage(Gtk.ScrolledWindow):
         on_quit_app: Callable[[], None] | None = None,
         on_mode_changed: Callable[[str], None] | None = None,
         on_autostart_changed: Callable[[bool], None] | None = None,
+        cpu_power_ctrl: CpuPowerController | None = None,
+        on_profile_imported: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         super().__init__()
         self.cfg = cfg
         self.on_save_cfg = on_save_cfg
         self.fan_ctrl = fan_controller
+        self.cpu_power_ctrl = cpu_power_ctrl or CpuPowerController()
         self.toast = toast_fn
         self.on_quit_app = on_quit_app
         self.on_mode_changed = on_mode_changed
         self.on_autostart_changed = on_autostart_changed
+        self.on_profile_imported = on_profile_imported
         self._editing_mode = cfg.get("power_mode", "balanced")
         self._suppress_signals = False
         self._step_scales: dict[str, Gtk.Scale] = {}
@@ -195,6 +208,31 @@ class PowerFanPage(Gtk.ScrolledWindow):
         hyst_row.append(self.hyst_switch)
         fan_card.append(hyst_row)
 
+        sensor_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        sensor_lbl = Gtk.Label(
+            label="Sensor da Curva (suavizado evita picos momentâneos de 1s; máximo reage instantaneamente)",
+            xalign=0,
+        )
+        sensor_lbl.add_css_class("ms-muted")
+        sensor_lbl.set_wrap(True)
+        sensor_lbl.set_hexpand(True)
+        self._sensor_keys = ["smoothed", "max", "gpu_priority"]
+        self.fan_sensor_combo = Gtk.DropDown.new_from_strings(
+            [
+                "Média suavizada 6s (Menos ruído)",
+                "Máximo instantâneo (CPU/GPU)",
+                "Priorizar GPU (CPU >=84°C)",
+            ]
+        )
+        cur_sm = str(self.cfg.get("fan_sensor_mode", "smoothed"))
+        self.fan_sensor_combo.set_selected(
+            self._sensor_keys.index(cur_sm) if cur_sm in self._sensor_keys else 0
+        )
+        self.fan_sensor_combo.connect("notify::selected", self._on_sensor_mode_changed)
+        sensor_row.append(sensor_lbl)
+        sensor_row.append(self.fan_sensor_combo)
+        fan_card.append(sensor_row)
+
         # Mode selector for editing per-mode curve
         tab_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         edit_lbl = Gtk.Label(label="Editando curva do modo:", xalign=0)
@@ -284,6 +322,9 @@ class PowerFanPage(Gtk.ScrolledWindow):
         fan_card.append(fs_box)
 
         root.append(fan_card)
+
+        # CPU TDP (Watts) & Clock / Boost / EPP Control Card
+        self._build_cpu_power_card(root)
 
         # Battery Health & AC/Battery Auto-Profile Card
         bat_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -404,6 +445,51 @@ class PowerFanPage(Gtk.ScrolledWindow):
         tr_row1.append(self.tray_sw)
         tray_card.append(tr_row1)
 
+        inhibit_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        inhibit_lbl = Gtk.Label(
+            label="Gaming Focus: impedir suspensão e bloqueio de tela enquanto houver jogo ativo",
+            xalign=0,
+        )
+        inhibit_lbl.set_wrap(True)
+        inhibit_lbl.set_hexpand(True)
+        self.inhibit_sw = Gtk.Switch()
+        self.inhibit_sw.set_active(bool(self.cfg.get("inhibit_suspend_in_game", True)))
+        self.inhibit_sw.connect("notify::active", self._on_inhibit_toggled)
+        inhibit_row.append(inhibit_lbl)
+        inhibit_row.append(self.inhibit_sw)
+        tray_card.append(inhibit_row)
+
+        prio_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        prio_lbl = Gtk.Label(
+            label="Priorizar processo do jogo automaticamente (CPU nice -4 e I/O Best-Effort)",
+            xalign=0,
+        )
+        prio_lbl.set_wrap(True)
+        prio_lbl.set_hexpand(True)
+        self.prio_sw = Gtk.Switch()
+        self.prio_sw.set_active(bool(self.cfg.get("prioritize_game_process", True)))
+        self.prio_sw.connect("notify::active", self._on_prio_toggled)
+        prio_row.append(prio_lbl)
+        prio_row.append(self.prio_sw)
+        tray_card.append(prio_row)
+
+        backup_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        backup_lbl = Gtk.Label(
+            label="Backup completo de perfis, curvas de fans, TDP e ajustes por jogo (.json, sem chaves de API):",
+            xalign=0,
+        )
+        backup_lbl.add_css_class("ms-muted")
+        backup_lbl.set_wrap(True)
+        backup_lbl.set_hexpand(True)
+        export_btn = Gtk.Button(label="Exportar Perfil (.json)")
+        export_btn.connect("clicked", self._on_export_profile)
+        import_btn = Gtk.Button(label="Importar Perfil (.json)")
+        import_btn.connect("clicked", self._on_import_profile)
+        backup_row.append(backup_lbl)
+        backup_row.append(export_btn)
+        backup_row.append(import_btn)
+        tray_card.append(backup_row)
+
         quit_btn = Gtk.Button(label="Sair Completamente")
         quit_btn.add_css_class("destructive-action")
         quit_btn.connect("clicked", lambda *_: self.on_quit_app and self.on_quit_app())
@@ -411,7 +497,276 @@ class PowerFanPage(Gtk.ScrolledWindow):
         root.append(tray_card)
 
         self._load_curve_into_widgets()
+        self._load_cpu_power_into_widgets()
         self.refresh_status()
+
+    def _strip_scale_scroll(self, scale: Gtk.Scale) -> None:
+        ctrls = scale.observe_controllers()
+        for idx_c in range(ctrls.get_n_items()):
+            ctrl = ctrls.get_item(idx_c)
+            if isinstance(ctrl, Gtk.EventControllerScroll):
+                scale.remove_controller(ctrl)
+
+    def _build_cpu_power_card(self, root: Gtk.Box) -> None:
+        prof = self.cpu_power_ctrl.profile
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.add_css_class("ms-card")
+
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tbox.set_hexpand(True)
+        t_lbl = Gtk.Label(label="Limite de Potência (Watts) & Clock da CPU", xalign=0)
+        t_lbl.add_css_class("ms-section-title")
+        self.cpu_title_lbl = t_lbl
+        s_lbl = Gtk.Label(
+            label=f"{prof.model_name}  •  Classe: {prof.cpu_class}  •  Faixa segura: {prof.min_w}W–{prof.max_w}W",
+            xalign=0,
+        )
+        s_lbl.add_css_class("ms-muted")
+        s_lbl.set_wrap(True)
+        self.cpu_sub_lbl = s_lbl
+        tbox.append(t_lbl)
+        tbox.append(s_lbl)
+
+        self.cpu_backend_pill = Gtk.Label(label=prof.watt_backend_label)
+        self.cpu_backend_pill.add_css_class("ms-pill")
+        self.cpu_backend_pill.add_css_class("ms-pill-ok" if prof.supports_watts else "ms-pill-warn")
+        self.cpu_backend_pill.set_valign(Gtk.Align.CENTER)
+
+        sw_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sw_box.append(Gtk.Label(label="Ativar neste modo"))
+        self.cpu_lim_sw = Gtk.Switch()
+        self.cpu_lim_sw.set_valign(Gtk.Align.CENTER)
+        self.cpu_lim_sw.connect("notify::active", self._on_cpu_power_changed)
+        sw_box.append(self.cpu_lim_sw)
+
+        hdr.append(tbox)
+        hdr.append(self.cpu_backend_pill)
+        hdr.append(sw_box)
+        card.append(hdr)
+
+        # Quick presets + Apply button
+        preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        p_lbl = Gtk.Label(label="Presets rápidos:", xalign=0)
+        p_lbl.add_css_class("ms-muted")
+        preset_row.append(p_lbl)
+
+        w_quiet = max(prof.min_w, min(prof.max_w, int(round(prof.default_w * 0.65))))
+        w_gamer = max(prof.min_w, min(prof.max_w, int(round(prof.default_w * 0.92))))
+        w_max = prof.max_w
+        for pname, pkey in [
+            (f"Silencioso ({w_quiet}W)", "quiet"),
+            (f"Gamer Equilibrado ({w_gamer}W)", "gamer"),
+            (f"Máximo ({w_max}W)", "max"),
+        ]:
+            pb = Gtk.Button(label=pname)
+            pb.connect("clicked", self._on_cpu_preset_clicked, pkey)
+            preset_row.append(pb)
+
+        self.cpu_copy_all_btn = Gtk.Button(label="Copiar p/ Todos os Modos")
+        self.cpu_copy_all_btn.set_tooltip_text("Copia estes limites de Watts, Clock, Boost e EPP para Eco, Balanceado e Performance")
+        self.cpu_copy_all_btn.set_halign(Gtk.Align.END)
+        self.cpu_copy_all_btn.set_hexpand(True)
+        self.cpu_copy_all_btn.connect("clicked", self._on_copy_cpu_to_all_modes)
+        preset_row.append(self.cpu_copy_all_btn)
+
+        self.cpu_apply_btn = Gtk.Button(label="Aplicar na CPU Agora")
+        self.cpu_apply_btn.add_css_class("suggested-action")
+        self.cpu_apply_btn.connect("clicked", self._on_apply_cpu_now)
+        preset_row.append(self.cpu_apply_btn)
+        card.append(preset_row)
+
+        if prof.watt_backend == "ryzenadj_missing":
+            hint = Gtk.Label(
+                label="Dica AMD Ryzen: instale 'ryzenadj' (ex.: paru -S ryzenadj) para limitar Watts exatos no SMU. Os controles de Teto de Clock, Boost e EPP abaixo já funcionam nativamente agora.",
+                xalign=0,
+            )
+            hint.add_css_class("ms-muted")
+            hint.set_wrap(True)
+            card.append(hint)
+
+        # Watts slider (Intel RAPL / AMD ryzenadj)
+        w_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        w_lbl = Gtk.Label(label="Limite de Potência (TDP)", xalign=0)
+        w_lbl.set_size_request(210, -1)
+        w_adj = Gtk.Adjustment(value=prof.default_w, lower=prof.min_w, upper=prof.max_w, step_increment=1, page_increment=5)
+        self.cpu_watts_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=w_adj)
+        self.cpu_watts_scale.set_digits(0)
+        self.cpu_watts_scale.set_hexpand(True)
+        self.cpu_watts_scale.set_sensitive(prof.supports_watts)
+        self._strip_scale_scroll(self.cpu_watts_scale)
+        self.cpu_watts_scale.connect("value-changed", self._on_cpu_power_changed)
+        self.cpu_watts_val = Gtk.Label(label=f"{prof.default_w} W", xalign=1)
+        self.cpu_watts_val.set_size_request(68, -1)
+        self.cpu_watts_val.add_css_class("ms-kpi")
+        w_row.append(w_lbl)
+        w_row.append(self.cpu_watts_scale)
+        w_row.append(self.cpu_watts_val)
+        card.append(w_row)
+
+        # AMD Tctl Temp Ceiling (only shown when ryzenadj is available)
+        self.cpu_tctl_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        tctl_lbl = Gtk.Label(label="Teto Térmico SMU (AMD)", xalign=0)
+        tctl_lbl.set_size_request(210, -1)
+        tctl_adj = Gtk.Adjustment(value=85, lower=70, upper=95, step_increment=1, page_increment=5)
+        self.cpu_tctl_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=tctl_adj)
+        self.cpu_tctl_scale.set_digits(0)
+        self.cpu_tctl_scale.set_hexpand(True)
+        self._strip_scale_scroll(self.cpu_tctl_scale)
+        self.cpu_tctl_scale.connect("value-changed", self._on_cpu_power_changed)
+        self.cpu_tctl_val = Gtk.Label(label="85 °C", xalign=1)
+        self.cpu_tctl_val.set_size_request(68, -1)
+        self.cpu_tctl_val.add_css_class("ms-kpi")
+        self.cpu_tctl_row.append(tctl_lbl)
+        self.cpu_tctl_row.append(self.cpu_tctl_scale)
+        self.cpu_tctl_row.append(self.cpu_tctl_val)
+        self.cpu_tctl_row.set_visible(prof.watt_backend == "ryzenadj")
+        card.append(self.cpu_tctl_row)
+
+        # Universal Clock Ceiling slider (0 = Auto/Max, else MHz)
+        clk_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        clk_lbl = Gtk.Label(label="Teto de Clock Máx (Universal)", xalign=0)
+        clk_lbl.set_size_request(210, -1)
+        clk_low = max(1200, int(prof.min_mhz // 100) * 100)
+        clk_high = max(clk_low + 400, int((prof.max_mhz + 99) // 100) * 100)
+        # Slider uses max value as "Sem limite" (0 in config) so dragging right = unlimited
+        self._clk_unlimited_val = clk_high
+        clk_adj = Gtk.Adjustment(value=clk_high, lower=clk_low, upper=clk_high, step_increment=100, page_increment=200)
+        self.cpu_clk_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=clk_adj)
+        self.cpu_clk_scale.set_digits(0)
+        self.cpu_clk_scale.set_hexpand(True)
+        self._strip_scale_scroll(self.cpu_clk_scale)
+        self.cpu_clk_scale.connect("value-changed", self._on_cpu_power_changed)
+        self.cpu_clk_val = Gtk.Label(label="Auto", xalign=1)
+        self.cpu_clk_val.set_size_request(86, -1)
+        self.cpu_clk_val.add_css_class("ms-kpi")
+        clk_row.append(clk_lbl)
+        clk_row.append(self.cpu_clk_scale)
+        clk_row.append(self.cpu_clk_val)
+        card.append(clk_row)
+
+        # Boost switch + EPP selector row
+        be_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.cpu_boost_sw = Gtk.Switch()
+        self.cpu_boost_sw.set_valign(Gtk.Align.CENTER)
+        self.cpu_boost_sw.set_active(prof.boost_enabled)
+        self.cpu_boost_sw.set_sensitive(prof.has_boost)
+        self.cpu_boost_sw.connect("notify::active", self._on_cpu_power_changed)
+
+        self._epp_keys = ["default", *[e for e in prof.available_epps if e != "default"]]
+        self.cpu_epp_combo = Gtk.DropDown.new_from_strings([EPP_LABELS.get(k, k) for k in self._epp_keys])
+        self.cpu_epp_combo.set_sensitive(len(self._epp_keys) > 1)
+        self.cpu_epp_combo.connect("notify::selected", self._on_cpu_power_changed)
+
+        be_row.append(Gtk.Label(label="Turbo Boost da CPU:"))
+        be_row.append(self.cpu_boost_sw)
+        epp_lbl = Gtk.Label(label="Perfil EPP:")
+        epp_lbl.set_margin_start(14)
+        be_row.append(epp_lbl)
+        be_row.append(self.cpu_epp_combo)
+        card.append(be_row)
+
+        root.append(card)
+
+    def _get_mode_cpu_cfg(self, mode_key: str) -> dict[str, Any]:
+        all_cpu = self.cfg.setdefault("cpu_power", {})
+        raw = all_cpu.get(mode_key) or DEFAULT_CPU_POWER.get(mode_key, {})
+        clean = clamp_cpu_power_cfg(raw, self.cpu_power_ctrl.profile)
+        all_cpu[mode_key] = clean
+        return clean
+
+    def _load_cpu_power_into_widgets(self) -> None:
+        self._suppress_signals = True
+        mode_lbl = POWER_MODES.get(self._editing_mode, {}).get("label", self._editing_mode)
+        self.cpu_title_lbl.set_text(f"Limite de Potência (Watts) & Clock da CPU — Editando: {mode_lbl}")
+        c = self._get_mode_cpu_cfg(self._editing_mode)
+        self.cpu_lim_sw.set_active(bool(c["enabled"]))
+        self.cpu_watts_scale.set_value(c["tdp_watts"])
+        self.cpu_watts_val.set_text(f"{c['tdp_watts']} W")
+        self.cpu_tctl_scale.set_value(c["tctl_temp_c"])
+        self.cpu_tctl_val.set_text(f"{c['tctl_temp_c']} °C")
+        clk = int(c["max_clock_mhz"])
+        if clk <= 0 or clk >= self._clk_unlimited_val:
+            self.cpu_clk_scale.set_value(self._clk_unlimited_val)
+            self.cpu_clk_val.set_text("Auto")
+        else:
+            self.cpu_clk_scale.set_value(clk)
+            self.cpu_clk_val.set_text(f"{clk} MHz")
+        self.cpu_boost_sw.set_active(bool(c["boost_enabled"]))
+        epp = c["epp"]
+        self.cpu_epp_combo.set_selected(self._epp_keys.index(epp) if epp in self._epp_keys else 0)
+        self._suppress_signals = False
+
+    def _on_cpu_preset_clicked(self, _btn: Gtk.Button, preset_key: str) -> None:
+        prof = self.cpu_power_ctrl.profile
+        if preset_key == "quiet":
+            w = max(prof.min_w, min(prof.max_w, int(round(prof.default_w * 0.65))))
+            clk = 0 if prof.supports_watts else max(2200, int((prof.max_mhz * 0.62) // 100) * 100)
+            new_c = {"enabled": True, "tdp_watts": w, "tctl_temp_c": 78, "max_clock_mhz": clk, "boost_enabled": False, "epp": "balance_power"}
+        elif preset_key == "gamer":
+            w = max(prof.min_w, min(prof.max_w, int(round(prof.default_w * 0.92))))
+            clk = 0 if prof.supports_watts else max(3000, int((prof.max_mhz * 0.78) // 100) * 100)
+            new_c = {"enabled": True, "tdp_watts": w, "tctl_temp_c": 82, "max_clock_mhz": clk, "boost_enabled": True, "epp": "balance_performance"}
+        else:
+            new_c = {"enabled": True, "tdp_watts": prof.max_w, "tctl_temp_c": 90, "max_clock_mhz": 0, "boost_enabled": True, "epp": "performance"}
+
+        self.cfg.setdefault("cpu_power", {})[self._editing_mode] = clamp_cpu_power_cfg(new_c, prof)
+        self._load_cpu_power_into_widgets()
+        self.on_save_cfg()
+        if self._editing_mode == self.cfg.get("power_mode"):
+            ok, msg = self.cpu_power_ctrl.update_settings(self.cfg["cpu_power"][self._editing_mode], apply_now=True, allow_pkexec=True)
+            self.toast(msg)
+        else:
+            self.toast(f"Preset salvo para o modo {POWER_MODES[self._editing_mode]['label']}.")
+
+    def _on_cpu_power_changed(self, *_args: Any) -> None:
+        if self._suppress_signals:
+            return
+        w = int(round(self.cpu_watts_scale.get_value()))
+        tctl = int(round(self.cpu_tctl_scale.get_value()))
+        raw_clk = int(round(self.cpu_clk_scale.get_value() / 100.0)) * 100
+        clk = 0 if raw_clk >= self._clk_unlimited_val else raw_clk
+        epp_i = self.cpu_epp_combo.get_selected()
+        epp = self._epp_keys[epp_i] if 0 <= epp_i < len(self._epp_keys) else "default"
+
+        self.cpu_watts_val.set_text(f"{w} W")
+        self.cpu_tctl_val.set_text(f"{tctl} °C")
+        self.cpu_clk_val.set_text("Auto" if clk == 0 else f"{clk} MHz")
+
+        new_c = clamp_cpu_power_cfg(
+            {
+                "enabled": self.cpu_lim_sw.get_active(),
+                "tdp_watts": w,
+                "tctl_temp_c": tctl,
+                "max_clock_mhz": clk,
+                "boost_enabled": self.cpu_boost_sw.get_active(),
+                "epp": epp,
+            },
+            self.cpu_power_ctrl.profile,
+        )
+        self.cfg.setdefault("cpu_power", {})[self._editing_mode] = new_c
+        self.on_save_cfg()
+        if self._editing_mode == self.cfg.get("power_mode"):
+            self.cpu_power_ctrl.update_settings(new_c, apply_now=True, allow_pkexec=False)
+
+    def _on_apply_cpu_now(self, _btn: Gtk.Button) -> None:
+        c = self._get_mode_cpu_cfg(self._editing_mode)
+        c["enabled"] = True
+        self._load_cpu_power_into_widgets()
+        self.on_save_cfg()
+        ok, msg = self.cpu_power_ctrl.update_settings(c, apply_now=True, allow_pkexec=True)
+        self.toast(msg)
+
+    def _on_copy_cpu_to_all_modes(self, _btn: Gtk.Button) -> None:
+        cur = self._get_mode_cpu_cfg(self._editing_mode)
+        all_cpu = self.cfg.setdefault("cpu_power", {})
+        for mkey in POWER_MODES:
+            all_cpu[mkey] = clamp_cpu_power_cfg(dict(cur), self.cpu_power_ctrl.profile)
+        self._load_cpu_power_into_widgets()
+        self.on_save_cfg()
+        active_mode = self.cfg.get("power_mode", "balanced")
+        self.cpu_power_ctrl.update_settings(all_cpu[active_mode], apply_now=True, allow_pkexec=True)
+        self.toast("Configuração de CPU replicada para Eco, Balanceado e Performance.")
 
     def refresh_status(self) -> None:
         backend = self.fan_ctrl.refresh_backend()
@@ -548,6 +903,7 @@ class PowerFanPage(Gtk.ScrolledWindow):
         self.daemon_switch.set_active(bool(self.cfg.get("fan_daemon_active", False)))
         self._suppress_signals = False
         self._load_curve_into_widgets()
+        self._load_cpu_power_into_widgets()
         self.refresh_status()
 
     def _on_enable_perms(self, _btn: Gtk.Button) -> None:
@@ -569,7 +925,9 @@ class PowerFanPage(Gtk.ScrolledWindow):
             self._curve_tab_buttons[mode_key].set_active(True)
         self._suppress_signals = False
         self._load_curve_into_widgets()
+        self._load_cpu_power_into_widgets()
         self._push_curve_to_daemon()
+        self.cpu_power_ctrl.update_settings(self._get_mode_cpu_cfg(mode_key), apply_now=True, allow_pkexec=False)
         self.on_save_cfg()
         self.refresh_status()
         if self.on_mode_changed:
@@ -589,6 +947,94 @@ class PowerFanPage(Gtk.ScrolledWindow):
         self.on_save_cfg()
         self._push_curve_to_daemon()
         self.toast("Histerese de fans ativada." if sw.get_active() else "Histerese desativada (resposta imediata).")
+
+    def _on_sensor_mode_changed(self, combo: Gtk.DropDown, _pspec: Any) -> None:
+        if self._suppress_signals:
+            return
+        idx = combo.get_selected()
+        if 0 <= idx < len(self._sensor_keys):
+            self.cfg["fan_sensor_mode"] = self._sensor_keys[idx]
+            self.on_save_cfg()
+            self._push_curve_to_daemon()
+            self.toast(f"Sensor da curva alterado: {self._sensor_keys[idx]}.")
+
+    def _on_inhibit_toggled(self, sw: Gtk.Switch, _pspec: Any) -> None:
+        if self._suppress_signals:
+            return
+        self.cfg["inhibit_suspend_in_game"] = sw.get_active()
+        self.on_save_cfg()
+        self.toast("Gaming Focus ativado." if sw.get_active() else "Gaming Focus desativado.")
+
+    def _on_prio_toggled(self, sw: Gtk.Switch, _pspec: Any) -> None:
+        if self._suppress_signals:
+            return
+        self.cfg["prioritize_game_process"] = sw.get_active()
+        self.on_save_cfg()
+        self.toast(
+            "Prioridade automática de processo ativada."
+            if sw.get_active()
+            else "Prioridade automática de processo desativada."
+        )
+
+    def _make_json_filters(self) -> Gio.ListStore:
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        jf = Gtk.FileFilter()
+        jf.set_name("Perfis Mod Sense (*.json)")
+        jf.add_pattern("*.json")
+        store.append(jf)
+        return store
+
+    def _on_export_profile(self, _btn: Gtk.Button) -> None:
+        dlg = Gtk.FileDialog(title="Exportar Perfil Mod Sense", initial_name="mod-sense-perfil.json")
+        dlg.set_filters(self._make_json_filters())
+        root = self.get_root()
+        dlg.save(root if isinstance(root, Gtk.Window) else None, None, self._on_export_done)
+
+    def _on_export_done(self, dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+        try:
+            gfile = dlg.save_finish(res)
+        except Exception:
+            return
+        if gfile and gfile.get_path():
+            ok, msg = export_profile_bundle(self.cfg, Path(gfile.get_path()))
+            self.toast(msg if ok else f"Erro ao exportar: {msg}")
+
+    def _on_import_profile(self, _btn: Gtk.Button) -> None:
+        dlg = Gtk.FileDialog(title="Importar Perfil Mod Sense")
+        dlg.set_filters(self._make_json_filters())
+        root = self.get_root()
+        dlg.open(root if isinstance(root, Gtk.Window) else None, None, self._on_import_done)
+
+    def _on_import_done(self, dlg: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+        try:
+            gfile = dlg.open_finish(res)
+        except Exception:
+            return
+        if not gfile or not gfile.get_path():
+            return
+        ok, msg, new_cfg = import_profile_bundle(Path(gfile.get_path()), self.cfg)
+        self.toast(msg)
+        if ok:
+            self.cfg.clear()
+            self.cfg.update(new_cfg)
+            self._suppress_signals = True
+            self.hyst_switch.set_active(bool(self.cfg.get("fan_hysteresis", True)))
+            sm = str(self.cfg.get("fan_sensor_mode", "smoothed"))
+            self.fan_sensor_combo.set_selected(
+                self._sensor_keys.index(sm) if sm in self._sensor_keys else 0
+            )
+            self.inhibit_sw.set_active(bool(self.cfg.get("inhibit_suspend_in_game", True)))
+            self.prio_sw.set_active(bool(self.cfg.get("prioritize_game_process", True)))
+            self.tray_sw.set_active(bool(self.cfg.get("minimize_to_tray", True)))
+            self.always_balanced_sw.set_active(bool(self.cfg.get("always_start_balanced", True)))
+            self.auto_game_sw.set_active(bool(self.cfg.get("auto_game_mode", True)))
+            self.auto_ac_sw.set_active(bool(self.cfg.get("auto_ac_bat", False)))
+            self._suppress_signals = False
+            self.sync_mode_selection(self.cfg.get("power_mode", "balanced"))
+            self._push_curve_to_daemon()
+            self.on_save_cfg()
+            if self.on_profile_imported:
+                self.on_profile_imported(self.cfg)
 
     def _on_auto_game_toggled(self, sw: Gtk.Switch, _pspec: Any) -> None:
         if self._suppress_signals:
@@ -610,6 +1056,7 @@ class PowerFanPage(Gtk.ScrolledWindow):
             return
         self._editing_mode = mode_key
         self._load_curve_into_widgets()
+        self._load_cpu_power_into_widgets()
 
     def _on_restore_default_curve(self, _btn: Gtk.Button) -> None:
         self.cfg["fan_curves"][self._editing_mode] = clamp_fan_curve(
@@ -663,4 +1110,11 @@ class PowerFanPage(Gtk.ScrolledWindow):
         active_mode = self.cfg.get("power_mode", "balanced")
         active = bool(self.cfg.get("fan_daemon_active", False))
         hyst = bool(self.cfg.get("fan_hysteresis", True))
-        self.fan_ctrl.update_curve(active_mode, self.cfg["fan_curves"][active_mode], active, hysteresis=hyst)
+        sm = str(self.cfg.get("fan_sensor_mode", "smoothed"))
+        self.fan_ctrl.update_curve(
+            active_mode,
+            self.cfg["fan_curves"][active_mode],
+            active,
+            hysteresis=hyst,
+            sensor_mode=sm,
+        )

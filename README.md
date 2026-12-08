@@ -41,6 +41,7 @@
 O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de quem joga no Linux (especialmente em notebooks híbridos e desktops modernos) sem exigir comandos manuais ou perder qualidade visual nos jogos:
 
 - **Tema Claro e Escuro com Efeito Glassmorphism**: alternância instantânea no cabeçalho com persistência de preferência.
+- **Verificação Inicial Guiada (Sistema & IA)**: ao iniciar, valida automaticamente se há IA configurada (OpenCode/OpenRouter/API local), suporte de controle de Watts da CPU (`ryzenadj` em AMD Ryzen Mobile ou Intel RAPL nativo), permissões sem senha, `nvidia-powerd`, `gamemode` e `mangohud`, exibindo banner/modal com comandos por distro e botão **"Perguntar à IA"**.
 - **Zero Downgrade Visual**: todos os pacotes e ajustes integrados de otimização (DXVK, async streaming, UE4SS/nostutter) preservam 100% da resolução, texturas, nitidez e sombras do jogo.
 - **Segurança Térmica Obrigatória**: as curvas de ventoinha possuem travas mínimas de velocidade e **Fail-Safe automático (`0,0` Auto EC)** caso CPU ou GPU atinjam o teto térmico.
 - **Suporte Adaptativo de Hardware**:
@@ -65,10 +66,11 @@ O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de qu
   - Pílula de **Saúde Térmica** (`Térmico: Normal`, `Power Cap GPU` ou `GPU Thermal Throttle` lidos diretamente dos flags de clock da GPU e temperatura da CPU).
   - Seletor rápido com check (`✓ Modo: Balanceado ▾`) sincronizado com a aba **Energia & Fans** e com o **menu da bandeja**.
   - Leitores contínuos de RPM das ventoinhas e alvo ativo da curva.
+  - **Banner de Verificação Inicial (`Diagnóstico Inicial`)**: alerta discreto na parte superior sempre que faltar configuração de IA, `ryzenadj` (AMD) ou permissões recomendadas, com acesso em 1 clique à modal detalhada.
 - **Faixa Central Unificada**:
   - **Refrigeração**: gráficos circulares independentes para cada ventoinha (`Fan CPU` / `Fan GPU`) + alvo atual.
   - **SSD & Rede**: barras horizontais de ocupação das partições (`/` e bibliotecas de jogos), tráfego de rede em `KB/s` e taxa de leitura/escrita de disco (`MB/s`).
-  - **Jogo em Execução**: detecção automática de árvore de processos do jogo ativo com barras horizontais de CPU, RAM, VRAM por PID (`nvidia-smi pmon`), uso GPU%, nome do executável, PID e tempo de sessão.
+  - **Jogo em Execução**: detecção automática de árvore de processos do jogo ativo com barras horizontais de CPU, RAM, VRAM por PID (`nvidia-smi pmon`), uso GPU%, nome do executável, PID, tempo de sessão e alerta automático **`⚠ Usando iGPU`** em notebooks híbridos caso o jogo não esteja usando a GPU dedicada.
 - **Histórico de 60 Segundos**: gráfico linear com **GPU %**, **VRAM %**, **GPU °C** e **CPU °C**.
 
 ![Monitoramento — Stutter Profiler, Comparador de Sessões e Hardware](assets/prints/tela%20inicial%202.png)
@@ -88,19 +90,24 @@ O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de qu
   - Integra `powerprofilesctl`, `/sys/firmware/acpi/platform_profile` (`low-power` / `quiet` / `balanced` / `balanced-performance` / `performance`) e reinicialização inteligente do `nvidia-powerd` apenas quando o perfil realmente muda (evitando erros de `start-limit-hit`).
 - **Painel Dynamic Boost (`nvidia-powerd`)**:
   - Exibe em tempo real se o Dynamic Boost 2.0 está ativo e o TGP liberado (ex.: 60 W base → até 75 W máx), com botão **`Reativar Dynamic Boost`** / **`Reiniciar`** em 1 clique.
+- **Limite de Potência (Watts) & Clock da CPU (3 Backends Automáticos)**:
+  - Detecta automaticamente a classe da CPU (`U/P`, `H/HS`, `HX`, `Desktop`) para definir faixas seguras em Watts e oferece presets rápidos (**Silencioso**, **Gamer Equilibrado**, **Máximo**) por modo de energia.
+  - Suporta **Intel RAPL** nativo (`PL1/PL2` via `/sys/class/powercap`), **AMD Ryzen Mobile** via `ryzenadj` (`STAPM/Fast/Slow` + teto térmico SMU com reaplicação periódica) e controle universal nativo via kernel (`Teto de Clock MHz`, `Turbo Boost` e `EPP`).
 - **Curva Segura de Ventoinhas com Piso Travado & Histerese**:
   - Editor visual em Cairo com 4 faixas térmicas editáveis por modo:
     - `< 60 °C` (Ocioso): mínimo `0%` (Auto EC)
     - `60 °C – 69 °C` (Morno): piso mínimo obrigatório **`38%`**
     - `70 °C – 77 °C` (Carga): piso mínimo obrigatório **`46%`**
     - `78 °C – 91 °C` (Intenso): piso mínimo obrigatório **`52%`**
-  - **Histerese de Fans**: aguarda 2 amostras consecutivas (~5 s) para subir degrau (ignorando picos rápidos de 1 s na CPU) e exige queda de **3 °C** antes de reduzir a rotação.
+  - **Histerese & Modo do Sensor**: seletor entre **Média suavizada 6s** (evita aceleração por picos curtos de CPU), **Máximo instantâneo (CPU/GPU)** ou **Priorizar GPU (CPU >=84°C)**. A histerese aguarda 2 amostras consecutivas (~5 s) para subir degrau e exige queda de **3 °C** antes de reduzir a rotação.
   - **Fail-Safe Instantâneo**: acima do limite configurado (até `92 °C CPU / 86 °C GPU`), devolve imediatamente para **`0,0` (Auto EC)** sem atraso de histerese.
 
 ![Saúde da Bateria, Automação, Bandeja e Autostart](assets/prints/energia%20e%20fans%202.png)
 
-- **Automação Inteligente**:
-  - **Auto Game Mode**: aplica o modo de energia e curva de fans configurados para o jogo aberto (mesmo iniciado diretamente pela Steam/Heroic/Lutris) e restaura **Balanceado** ao fechar.
+- **Automação Inteligente, Gaming Focus & Backup**:
+  - **Auto Game Mode**: aplica o modo de energia, TDP exclusivo do jogo e curva de fans configurados para o jogo aberto (mesmo iniciado diretamente pela Steam/Heroic/Lutris) e restaura **Balanceado** ao fechar.
+  - **Gaming Focus (`systemd-inhibit`) & Prioridade de Processo**: impede suspensão/bloqueio de tela durante o gameplay e aplica prioridade `nice -4` + I/O Best-Effort ao processo principal do jogo.
+  - **Exportar / Importar Perfil (`.json`)**: salva e restaura curvas de fans, limites TDP da CPU e perfis de jogos em um único arquivo (excluindo chaves de API).
   - **Iniciar sempre no modo Balanceado**: garante inicialização limpa e silenciosa ao abrir o aplicativo.
   - **Iniciar com o sistema (`Autostart`)**: cria/remove `~/.config/autostart/mod-sense.desktop --minimized`, sincronizado com o menu da bandeja.
   - **Tomada × Bateria**: alternância automática ao plugar/desplugar o carregador.
@@ -117,8 +124,9 @@ O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de qu
 
 - **Escaneamento Multi-Launcher**: detecta automaticamente jogos **Steam** (`libraryfolders.vdf` + `appmanifest_*.acf`), **Heroic Games Launcher** (Epic/GOG/Amazon) e **Lutris**, incluindo capas, engine detectada (Unreal Engine, Unity, RE Engine, Godot, Source, etc.) e contador de mods ativos.
 - **Perfis Individuais por Jogo**:
-  - Modo de Energia ao jogar (`Econômico`, `Balanceado`, `Performance`).
+  - Modo de Energia ao jogar (`Econômico`, `Balanceado`, `Performance`) e **Limite TDP CPU exclusivo em Watts** (`0 = padrão do modo`).
   - Curva segura de fans, isolamento de placa de vídeo dedicada (`VK_ICD_FILENAMES`, `__NV_PRIME_RENDER_OFFLOAD`, `DXVK_FILTER_DEVICE_NAME`), `DXVK_STATE_CACHE=1`.
+  - Flags modernas Proton/NVIDIA: **`PROTON_USE_NTSYNC=1`**, **`PROTON_ENABLE_NVAPI=1`** (DLSS/Reflex), cache estendido de Shaders NVIDIA (10 GB) e botão rápido **`ProtonDB`**.
   - Auto-injeção de `WINEDLLOVERRIDES="dwmapi=n,b"` quando `dwmapi.dll` (UE4SS) existe.
   - Toggle do **MangoHud (`MANGOHUD=1`)**, **Feral GameMode (`gamemoderun`)**, **Trava de FPS (`DXVK_FRAME_RATE`)** e argumentos extras.
 - **Integração Steam em 1 Clique**:
@@ -180,11 +188,11 @@ Dividida em 3 sub-abas acessíveis no canto superior direito:
 flowchart LR
     UI["GTK4 + Libadwaita + Cairo UI\n(app.py + ui/*_page.py)"]
     TEL["TelemetryMonitor 1 Hz\n(core/telemetry.py)"]
-    FAN["FanCurveController + Power\n(core/power_fan.py)"]
+    FAN["FanCurveController + Power + CPU TDP\n(core/power_fan.py + cpu_power.py)"]
     LIB["Steam / Heroic / Lutris\n(core/steam_library.py)"]
-    EXT["Mods, Saves, Kernel, Cleaner\n(core/mod_manager.py, gamer_extras.py, system_tools.py)"]
-    AI["OpenCode CLI / OpenRouter\n(core/ai_assistant.py + stutter_profiler.py)"]
-    SYS["Linux Kernel / sysfs / D-Bus\n(ACPI, linuwu_sense, DRM, nvidia-smi, StatusNotifierItem)"]
+    EXT["Mods, Saves, Gaming Focus, Cleaner\n(core/mod_manager.py, gamer_extras.py, system_tools.py)"]
+    AI["OpenCode CLI / OpenRouter + Preflight\n(core/ai_assistant.py, stutter_profiler.py, preflight.py)"]
+    SYS["Linux Kernel / sysfs / D-Bus\n(ACPI, linuwu_sense, RAPL/ryzenadj, DRM, nvidia-smi, systemd-inhibit)"]
 
     TEL -->|TelemetrySample 1 Hz| UI
     UI -->|Auto Game Mode & Modo Ativo| FAN
@@ -195,14 +203,15 @@ flowchart LR
     UI --> AI
 ```
 
-1. **Coleta de Telemetria (`TelemetryMonitor`)**: roda em thread separada a cada `1.0 s`, combinando `psutil`, leitura direta de nós `/sys/class/hwmon` e `/sys/class/drm` descobertos na inicialização e uma chamada consolidada ao `nvidia-smi` (quando há GPU NVIDIA), evitando spawning repetido de subprocessos.
-2. **Controle de Energia & Histerese (`FanCurveController` + `apply_power_mode`)**:
+1. **Coleta de Telemetria (`TelemetryMonitor`)**: roda em thread separada a cada `1.0 s`, combinando `psutil`, leitura direta de nós `/sys/class/hwmon` e `/sys/class/drm` descobertos na inicialização e uma chamada consolidada ao `nvidia-smi` (quando há GPU NVIDIA), incluindo detecção de uso indevido da iGPU (`likely_using_igpu`).
+2. **Controle de Energia, CPU Watts & Histerese (`FanCurveController` + `CpuPowerController`)**:
    - Alterna `powerprofilesctl`, grava `/sys/firmware/acpi/platform_profile` e mantém o `nvidia-powerd` saudável.
-   - Avalia `max(cpu_temp, gpu_temp)` usando a curva ativa com pisos mínimos validados via `clamp_fan_curve()` e histerese (2 amostras para subir, -3 °C para baixar), escrevendo em `/sys/module/linuwu_sense/.../fan_speed` ou `hwmon pwm*`.
+   - Avalia as temperaturas nos modos **`smoothed`** (média móvel de 6 s), **`max`** (máximo instantâneo) ou **`gpu_priority`** (prioriza GPU enquanto CPU < 84 °C), com pisos mínimos validados via `clamp_fan_curve()`, histerese (2 amostras para subir, -3 °C para baixar) e **fail-safe instantâneo** em leituras brutas.
+   - Aplica limites de TDP/clock/boost/EPP via Intel RAPL, `ryzenadj` ou `cpufreq`, com reaplicação periódica para evitar sobrescrita pelo firmware/SMU.
 3. **Wrapper de Inicialização (`bin/mod-sense-launch`)**:
-   - Quando chamado pela Steam (`mod-sense-launch <appid> %command%`), lê a configuração do jogo no `config.json`, aplica o modo de energia, exporta isolamento de dGPU / `DXVK_STATE_CACHE` / `MANGOHUD` / `DXVK_FRAME_RATE` / `WINEDLLOVERRIDES="dwmapi=n,b"`, envolve com `gamemoderun` se ativo e só cria worker próprio de fans se a GUI do **Mod Sense** não estiver aberta (evitando conflito entre processos).
-4. **Auto Game Mode (`app.py`)**:
-   - Monitora `sample.active_game` continuamente. Ao detectar qualquer jogo da biblioteca em execução, aplica o perfil configurado para ele na aba **Jogos**; ao detectar encerramento (2 ticks ociosos seguidos), restaura para **Balanceado** (ou modo anterior).
+   - Quando chamado pela Steam (`mod-sense-launch <appid> %command%`), lê a configuração do jogo no `config.json`, aplica o modo de energia, exporta isolamento de dGPU / `DXVK_STATE_CACHE` / `PROTON_USE_NTSYNC` / `PROTON_ENABLE_NVAPI` / `__GL_SHADER_DISK_CACHE_SIZE` / `MANGOHUD` / `DXVK_FRAME_RATE` / `WINEDLLOVERRIDES="dwmapi=n,b"`, aplica prioridade `nice -4` + `ionice`, envolve com `gamemoderun` se ativo e só cria worker próprio de fans se a GUI do **Mod Sense** não estiver aberta.
+4. **Auto Game Mode & Gaming Focus (`app.py`)**:
+   - Monitora `sample.active_game` continuamente. Ao detectar qualquer jogo da biblioteca em execução, aplica o modo de energia e TDP exclusivo (`cpu_tdp_watts`) configurados na aba **Jogos**, ativa o `InhibitController` (`systemd-inhibit`) e eleva prioridade de CPU/I/O do processo principal; ao fechar, libera os bloqueios e restaura para **Balanceado** (ou modo anterior).
 5. **Nome de Processo Nativo**: ao iniciar, `Mod Sense` define `prctl(PR_SET_NAME)` para que tanto a aba **Processos** quanto monitores externos (`htop`, Monitor do Sistema KDE) identifiquem o processo como **`Mod Sense`** em vez de `python3`.
 
 ---
@@ -213,7 +222,7 @@ flowchart LR
 - Python `3.10+`
 - `PyGObject` (`gi`), `GTK 4`, `Libadwaita 1`, `pycairo`, `psutil`
 - `lm_sensors`, `pciutils`
-- Opcionais: `nvidia-utils` (`nvidia-smi` / `nvidia-powerd`), `power-profiles-daemon` (`powerprofilesctl`), `gamemode`, `mangohud`, `opencode`
+- Opcionais: `nvidia-utils` (`nvidia-smi` / `nvidia-powerd`), `power-profiles-daemon` (`powerprofilesctl`), `ryzenadj` *(para limite exato de Watts/TDP em CPUs AMD Ryzen Mobile)*, `gamemode`, `mangohud`, `opencode`
 
 ### Instalação Automática (`install.sh`)
 
@@ -289,12 +298,14 @@ mod-sense/
 │   ├── core/
 │   │   ├── telemetry.py           # Monitor 1 Hz (CPU, RAM, dGPU, iGPU, Fans, Disco/Rede)
 │   │   ├── power_fan.py           # ACPI, powerprofilesctl, Dynamic Boost, Histerese
+│   │   ├── cpu_power.py           # Limite de Watts (Intel RAPL / AMD ryzenadj) & Clock/Boost/EPP
 │   │   ├── steam_library.py       # Scanner Steam / Heroic / Lutris + localconfig.vdf
 │   │   ├── mod_manager.py         # Packs, mods customizados, backups, dxvk/Engine.ini
 │   │   ├── stutter_profiler.py    # Profiler de quedas GPU/TGP e comparador
 │   │   ├── system_tools.py        # Gerenciador de Processos e Limpeza Temporária
 │   │   ├── gaming_env.py          # Proton-GE 1-clique e diagnóstico gamer
 │   │   ├── gamer_extras.py        # Snapshots de Saves, MangoHud, sysctl, Limpeza Gamer
+│   │   ├── preflight.py           # Checklist inicial (IA, ryzenadj/RAPL, permissões, GPU)
 │   │   ├── ai_assistant.py        # OpenCode CLI + OpenRouter API / OpenAI-compatível
 │   │   └── tray.py                # StatusNotifierItem DBus + XDG Autostart
 │   └── ui/
@@ -306,6 +317,7 @@ mod-sense/
 │       ├── mods_page.py           # Aba Mods
 │       ├── system_page.py         # Aba Processos / Limpeza / Proton-GE / MangoHud / Kernel
 │       ├── ai_page.py             # Aba IA Otimizador
+│       ├── preflight_dialog.py    # Modal de Verificação Inicial do Sistema & IA
 │       └── terms_dialog.py        # Modal obrigatório de Termo de Uso & Privacidade
 ├── packs/                         # Packs embutidos (ex.: HumanitZ PerfOpt v1.2)
 ├── assets/
@@ -315,7 +327,13 @@ mod-sense/
 │   ├── mod-sense.png / .svg       # Logotipo e ícone escalável
 ├── packaging/                     # Arch PKGBUILD, builder .deb e spec .rpm
 ├── install.sh                     # Instalador multi-distro
-└── uninstall.sh                   # Desinstalador seguro
+├── uninstall.sh                   # Desinstalador seguro
+└── tests/                         # Suíte unittest automatizada + CI (.github/workflows/ci.yml)
+```
+
+### Testes Automatizados
+```bash
+python3 -m unittest discover -s tests -v
 ```
 
 ### Dados do Usuário (XDG)
@@ -331,6 +349,10 @@ mod-sense/
 
 - **Minha GPU NVIDIA ficou limitada ao TGP base (ex.: 60 W em vez de 75 W):**
   - Isso ocorre quando o serviço `nvidia-powerd.service` cai (por exemplo por `start-limit-hit` no systemd). Abra a aba **Energia & Fans** e clique em **`Reativar Dynamic Boost`** (ou execute `sudo systemctl reset-failed nvidia-powerd && sudo systemctl start nvidia-powerd`).
+- **A CPU (especialmente AMD Ryzen) está subindo demais os Watts / temperatura e acelerando as fans:**
+  - Instale o `ryzenadj` (ex.: `paru -S ryzenadj` no Arch/CachyOS — a modal de **Verificação Inicial** detecta e mostra o comando adequado para sua distro) para liberar o controle exato de Watts (`STAPM / Slow / Fast PPT`) no card **Limite de Potência (Watts) & Clock da CPU**. Você também pode escolher **Média suavizada 6s** ou **Priorizar GPU** no seletor **Sensor da Curva**.
+- **O card de execução mostrou `⚠ Usando iGPU` em notebook híbrido:**
+  - Isso indica que o jogo está renderizando no vídeo integrado em vez da GPU dedicada NVIDIA. Na aba **Jogos**, garanta que **`Isolar placa de vídeo dedicada`** está ativado e use **`Aplicar Direto na Steam`** (ou inicie pelo botão **`Jogar pelo Mod Sense`**).
 - **A curva de fans aparece como "somente leitura / requer permissão":**
   - Clique em **`Ativar Controle Sem Senha`** no canto superior direito de **Energia & Fans**. Em notebooks que não usam `linuwu_sense` ou `hwmon PWM` gravável, o controle de rotação permanece gerenciado automaticamente pelo firmware (EC).
 - **Mod com `UE4SS` / `dwmapi.dll` instalado no jogo, mas o Proton não carrega:**

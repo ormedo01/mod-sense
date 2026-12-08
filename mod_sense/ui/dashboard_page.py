@@ -25,12 +25,15 @@ class DashboardPage(Gtk.ScrolledWindow):
         on_toggle_profiler: Optional[Callable[[bool], None]] = None,
         active_mode: str = "balanced",
         on_select_mode: Optional[Callable[[str], None]] = None,
+        on_open_preflight: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__()
         self._on_analyze_report = on_analyze_report
         self._on_open_ai_settings = on_open_ai_settings
         self._on_toggle_profiler = on_toggle_profiler
         self._on_select_mode = on_select_mode
+        self._on_open_preflight = on_open_preflight
+        self._preflight_dismissed = False
         self._active_mode = active_mode if active_mode in POWER_MODES else "balanced"
         self._has_hybrid_igpu = bool(hw_info.igpu_name)
         self._is_igpu_only = hw_info.gpu_vendor in ("amd", "intel") and not self._has_hybrid_igpu
@@ -81,6 +84,27 @@ class DashboardPage(Gtk.ScrolledWindow):
         hdr.append(self.fan_pill)
         root.append(hdr)
         self.set_active_mode(self._active_mode)
+
+        # Collapsible Startup Verification Banner (shown only when recommended checks are pending)
+        self.preflight_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.preflight_banner.add_css_class("ms-card")
+        self.preflight_banner.set_visible(False)
+        self.preflight_banner_pill = Gtk.Label(label="Verificação Inicial")
+        self.preflight_banner_pill.add_css_class("ms-pill")
+        self.preflight_banner_pill.add_css_class("ms-pill-warn")
+        self.preflight_banner_lbl = Gtk.Label(label="", xalign=0)
+        self.preflight_banner_lbl.set_hexpand(True)
+        self.preflight_banner_lbl.set_wrap(True)
+        open_pf_btn = Gtk.Button(label="Abrir Verificação")
+        open_pf_btn.add_css_class("suggested-action")
+        open_pf_btn.connect("clicked", lambda *_: self._on_open_preflight and self._on_open_preflight())
+        dismiss_pf_btn = Gtk.Button(label="Ocultar")
+        dismiss_pf_btn.connect("clicked", self._on_dismiss_preflight_banner)
+        self.preflight_banner.append(self.preflight_banner_pill)
+        self.preflight_banner.append(self.preflight_banner_lbl)
+        self.preflight_banner.append(open_pf_btn)
+        self.preflight_banner.append(dismiss_pf_btn)
+        root.append(self.preflight_banner)
 
         # 4 Pie/Donut Chart Cards (Responsive Grid via FlowBox)
         flow = Gtk.FlowBox()
@@ -424,6 +448,17 @@ class DashboardPage(Gtk.ScrolledWindow):
         for mkey, chk in self._mode_pop_checks.items():
             chk.set_text("✓" if mkey == mode_key else "")
 
+    def _on_dismiss_preflight_banner(self, _btn: Gtk.Button) -> None:
+        self._preflight_dismissed = True
+        self.preflight_banner.set_visible(False)
+
+    def update_preflight_banner(self, warn_count: int, summary_text: str) -> None:
+        if self._preflight_dismissed or warn_count <= 0:
+            self.preflight_banner.set_visible(False)
+            return
+        self.preflight_banner_lbl.set_text(summary_text)
+        self.preflight_banner.set_visible(True)
+
     def _make_gauge_card(self, title: str, chart: DonutChartWidget, meta_labels: list[Gtk.Label]) -> Gtk.Box:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         card.add_css_class("ms-card")
@@ -539,6 +574,7 @@ class DashboardPage(Gtk.ScrolledWindow):
             self.game_card_title.set_text("Jogo em Execução")
             self.game_status_pill.set_text("Nenhum ativo")
             self.game_status_pill.remove_css_class("ms-pill-ok")
+            self.game_status_pill.remove_css_class("ms-pill-warn")
             self.game_idle_lbl.set_visible(True)
             self.game_metrics_grid.set_visible(False)
         else:
@@ -547,8 +583,14 @@ class DashboardPage(Gtk.ScrolledWindow):
             hh, rem = divmod(up, 3600)
             mm, ss = divmod(rem, 60)
             self.game_card_title.set_text(f"Em Execução: {ag.name}")
-            self.game_status_pill.set_text(f"PID {ag.main_pid} • {hh:02d}:{mm:02d}:{ss:02d}")
-            self.game_status_pill.add_css_class("ms-pill-ok")
+            if getattr(ag, "likely_using_igpu", False):
+                self.game_status_pill.set_text(f"⚠ Usando iGPU • PID {ag.main_pid} • {hh:02d}:{mm:02d}:{ss:02d}")
+                self.game_status_pill.remove_css_class("ms-pill-ok")
+                self.game_status_pill.add_css_class("ms-pill-warn")
+            else:
+                self.game_status_pill.set_text(f"PID {ag.main_pid} • {hh:02d}:{mm:02d}:{ss:02d}")
+                self.game_status_pill.remove_css_class("ms-pill-warn")
+                self.game_status_pill.add_css_class("ms-pill-ok")
             self.game_idle_lbl.set_visible(False)
             self.game_metrics_grid.set_visible(True)
 

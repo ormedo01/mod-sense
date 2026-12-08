@@ -242,6 +242,11 @@ class AIPage(Gtk.Box):
         )
         self._on_send_clicked()
 
+    def ask_custom_prompt(self, prompt: str) -> None:
+        """Populate and submit a diagnostic or optimization prompt directly."""
+        self.prompt_entry.set_text(prompt)
+        self._on_send_clicked()
+
     def _append_message(self, role: str, text: str) -> None:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         card.add_css_class("ms-ai-user" if role == "user" else "ms-ai-bot")

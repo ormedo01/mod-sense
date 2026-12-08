@@ -18,7 +18,16 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 from mod_sense import __app_id__, __app_name__, __version__
 from mod_sense.config import CONFIG_FILE, POWER_MODES, load_config, load_secrets, save_config
 from mod_sense.core.ai_assistant import is_llm_configured
-from mod_sense.core.power_fan import FanCurveController, apply_power_mode, read_ac_online
+from mod_sense.core.cpu_power import CpuPowerController
+from mod_sense.core.gamer_extras import InhibitController, prioritize_game_pid
+from mod_sense.core.power_fan import (
+    FanCurveController,
+    apply_power_mode,
+    install_passwordless_permissions,
+    read_ac_online,
+    recover_dynamic_boost,
+)
+from mod_sense.core.preflight import PreflightItem, PreflightReport, format_preflight_for_ai, run_preflight_checks
 from mod_sense.core.steam_library import scan_all_games
 from mod_sense.core.stutter_profiler import ProfilerReport, StutterProfiler
 from mod_sense.core.telemetry import TelemetryMonitor, TelemetrySample
@@ -28,6 +37,7 @@ from mod_sense.ui.dashboard_page import DashboardPage
 from mod_sense.ui.games_page import GamesPage
 from mod_sense.ui.mods_page import ModsPage
 from mod_sense.ui.power_fan_page import PowerFanPage
+from mod_sense.ui.preflight_dialog import PreflightDialog
 from mod_sense.ui.system_page import SystemPage
 from mod_sense.ui.terms_dialog import TERMS_VERSION, TermsDialog
 
@@ -51,11 +61,14 @@ class ModSenseWindow(Adw.ApplicationWindow):
         self._auto_game_baseline: tuple[str, bool] | None = None
         self._auto_game_appid: str | None = None
         self._auto_game_idle_ticks = 0
+        self._prioritized_pids: set[int] = set()
+        self.inhibit_ctrl = InhibitController()
         self._last_ac_online: Optional[bool] = read_ac_online()
         self.fan_ctrl = FanCurveController(
             get_sample_fn=self.monitor.get_latest,
             on_target_fn=self.monitor.set_active_fan_label,
         )
+        self.cpu_power_ctrl = CpuPowerController()
 
         # Toast overlay wrapping the main navigation view
         self.toast_overlay = Adw.ToastOverlay()
@@ -88,7 +101,12 @@ class ModSenseWindow(Adw.ApplicationWindow):
         brand_box.append(brand)
         header.pack_start(brand_box)
 
-        # Right controls: Terms button + Light/Dark toggle button
+        # Right controls: Preflight Checklist + Terms button + Light/Dark toggle
+        self.preflight_btn = Gtk.Button.new_from_icon_name("emblem-default-symbolic")
+        self.preflight_btn.set_tooltip_text("Verificação Inicial do Sistema & IA")
+        self.preflight_btn.connect("clicked", lambda *_: self.show_preflight_dialog())
+        header.pack_end(self.preflight_btn)
+
         self.terms_btn = Gtk.Button.new_from_icon_name("dialog-information-symbolic")
         self.terms_btn.set_tooltip_text("Termos de Uso & Privacidade")
         self.terms_btn.connect("clicked", lambda *_: self.show_terms_dialog(read_only=True))
@@ -120,6 +138,7 @@ class ModSenseWindow(Adw.ApplicationWindow):
             on_toggle_profiler=self._on_toggle_profiler,
             active_mode=active_mode,
             on_select_mode=self._set_mode_external,
+            on_open_preflight=self.show_preflight_dialog,
         )
         self.power_fan_page = PowerFanPage(
             cfg=self.cfg,
@@ -129,6 +148,8 @@ class ModSenseWindow(Adw.ApplicationWindow):
             on_quit_app=self.quit_completely,
             on_mode_changed=self._on_power_mode_changed_from_page,
             on_autostart_changed=lambda en: self.tray.set_autostart_state(en),
+            cpu_power_ctrl=self.cpu_power_ctrl,
+            on_profile_imported=self._on_profile_imported,
         )
         self.mods_page = ModsPage(toast_fn=self.show_toast)
         self.games_page = GamesPage(
@@ -168,6 +189,12 @@ class ModSenseWindow(Adw.ApplicationWindow):
             self.cfg["fan_curves"][active_mode],
             bool(self.cfg.get("fan_daemon_active", False)),
             hysteresis=bool(self.cfg.get("fan_hysteresis", True)),
+            sensor_mode=str(self.cfg.get("fan_sensor_mode", "smoothed")),
+        )
+        self.cpu_power_ctrl.update_settings(
+            self._effective_cpu_cfg(active_mode),
+            apply_now=True,
+            allow_pkexec=False,
         )
         self._refresh_profiler_gate()
 
@@ -190,6 +217,7 @@ class ModSenseWindow(Adw.ApplicationWindow):
         self.monitor.add_listener(self._on_telemetry_sample)
         self.monitor.start()
         self.fan_ctrl.start()
+        self.cpu_power_ctrl.start()
 
         self.connect("close-request", self._on_close)
 
@@ -211,6 +239,73 @@ class ModSenseWindow(Adw.ApplicationWindow):
     def _on_game_launching(self, appid: str, name: str) -> None:
         self._pending_launch = (appid, name, time.time())
         self.games_page.update_launch_lock(None, name)
+        self._apply_game_profile(appid, name)
+
+    def _effective_cpu_cfg(self, mode_key: str) -> dict[str, Any]:
+        base = dict(self.cfg.get("cpu_power", {}).get(mode_key, {}))
+        if self._auto_game_appid:
+            gcfg = self.cfg.get("games", {}).get(self._auto_game_appid, {})
+            try:
+                game_tdp = int(gcfg.get("cpu_tdp_watts", 0) or 0)
+            except (TypeError, ValueError):
+                game_tdp = 0
+            if game_tdp > 0:
+                base["enabled"] = True
+                base["tdp_watts"] = game_tdp
+        return base
+
+    def _apply_game_profile(self, appid: str, name: str) -> None:
+        if self.cfg.get("inhibit_suspend_in_game", True):
+            self.inhibit_ctrl.acquire(reason=f"Jogo em execução: {name}")
+        if self._auto_game_appid == appid:
+            return
+        self._auto_game_appid = appid
+        self._auto_game_idle_ticks = 0
+        if self._auto_game_baseline is None:
+            self._auto_game_baseline = (
+                self.cfg.get("power_mode", "balanced"),
+                bool(self.cfg.get("fan_daemon_active", False)),
+            )
+        gcfg = self.cfg.get("games", {}).get(appid, {})
+        gm = gcfg.get("power_mode")
+        target_mode = gm if gm in POWER_MODES else self.cfg.get("power_mode", "balanced")
+        want_fan = bool(gcfg.get("fan_curve", True))
+        try:
+            game_tdp = int(gcfg.get("cpu_tdp_watts", 0) or 0)
+        except (TypeError, ValueError):
+            game_tdp = 0
+        if target_mode != self.cfg.get("power_mode") or want_fan != bool(self.cfg.get("fan_daemon_active", False)):
+            self.cfg["fan_daemon_active"] = want_fan
+            self._set_mode_external(target_mode)
+            tdp_note = f" • {game_tdp}W" if game_tdp > 0 else ""
+            self.show_toast(f"Auto Game Mode: {name} ({POWER_MODES.get(target_mode, {}).get('label', target_mode)}{tdp_note}).")
+        elif game_tdp > 0:
+            self.cpu_power_ctrl.update_settings(
+                self._effective_cpu_cfg(target_mode),
+                apply_now=True,
+                allow_pkexec=False,
+            )
+            self.show_toast(f"Limite TDP do jogo aplicado: {name} ({game_tdp}W).")
+
+    def _restore_game_baseline(self) -> None:
+        self._auto_game_appid = None
+        self._auto_game_idle_ticks = 0
+        self._prioritized_pids.clear()
+        self.inhibit_ctrl.release()
+        if self._auto_game_baseline is not None:
+            base_mode, base_fan = self._auto_game_baseline
+            self._auto_game_baseline = None
+            restore_mode = "balanced" if self.cfg.get("always_start_balanced", True) else base_mode
+            if restore_mode != self.cfg.get("power_mode") or base_fan != bool(self.cfg.get("fan_daemon_active", False)):
+                self.cfg["fan_daemon_active"] = base_fan
+                self._set_mode_external(restore_mode)
+                self.show_toast(f"Jogo encerrado — perfil restaurado para {POWER_MODES.get(restore_mode, {}).get('label', restore_mode)}.")
+            else:
+                self.cpu_power_ctrl.update_settings(
+                    self._effective_cpu_cfg(restore_mode),
+                    apply_now=True,
+                    allow_pkexec=False,
+                )
 
     def _open_mods_for_game(self, appid: str) -> None:
         self.mods_page.select_game_by_appid(appid)
@@ -258,6 +353,7 @@ class ModSenseWindow(Adw.ApplicationWindow):
         self.dashboard_page.update_profiler_ui(
             llm_ok, reason, enabled, live_status, self.profiler.last_report
         )
+        self.run_and_refresh_preflight()
 
     def _on_toggle_profiler(self, active: bool) -> None:
         self.cfg["profiler_enabled"] = active
@@ -281,6 +377,10 @@ class ModSenseWindow(Adw.ApplicationWindow):
         self.tray.set_autostart_state(actual)
         self.show_toast(msg if ok else f"Autostart falhou: {msg}")
 
+    def _on_profile_imported(self, _cfg: dict[str, Any]) -> None:
+        self._set_mode_external(self.cfg.get("power_mode", "balanced"))
+        self.games_page.reload_from_cfg()
+
     def _set_mode_external(self, mode_key: str) -> None:
         if mode_key not in POWER_MODES:
             return
@@ -291,6 +391,12 @@ class ModSenseWindow(Adw.ApplicationWindow):
             self.cfg["fan_curves"][mode_key],
             bool(self.cfg.get("fan_daemon_active", False)),
             hysteresis=bool(self.cfg.get("fan_hysteresis", True)),
+            sensor_mode=str(self.cfg.get("fan_sensor_mode", "smoothed")),
+        )
+        self.cpu_power_ctrl.update_settings(
+            self._effective_cpu_cfg(mode_key),
+            apply_now=True,
+            allow_pkexec=False,
         )
         self._save_cfg()
         self.power_fan_page.sync_mode_selection(mode_key)
@@ -315,6 +421,64 @@ class ModSenseWindow(Adw.ApplicationWindow):
     def _on_terms_accepted(self) -> None:
         self._save_cfg()
         self.show_toast("Termos aceitos! Bom uso do Mod Sense.")
+        rep = self.run_and_refresh_preflight()
+        if self.cfg.get("show_preflight_on_startup", True) and rep.warn_count > 0:
+            GLib.idle_add(lambda: (self.show_preflight_dialog(), False)[-1])
+
+    def run_and_refresh_preflight(self) -> PreflightReport:
+        self.cpu_power_ctrl.refresh_profile()
+        rep = run_preflight_checks(
+            self.cfg,
+            load_secrets(),
+            self.cpu_power_ctrl.profile,
+            self.monitor.hw_info,
+        )
+        self.dashboard_page.update_preflight_banner(rep.warn_count, rep.summary_text)
+        return rep
+
+    def show_preflight_dialog(self) -> PreflightDialog:
+        dlg = PreflightDialog(
+            parent=self,
+            cfg=self.cfg,
+            on_recheck=self.run_and_refresh_preflight,
+            on_action=self._on_preflight_action,
+            on_ask_ai=self._on_preflight_ask_ai,
+            on_toggle_startup=self._on_preflight_toggle_startup,
+            on_close=self.run_and_refresh_preflight,
+        )
+        dlg.present()
+        return dlg
+
+    def _on_preflight_toggle_startup(self, enabled: bool) -> None:
+        self.cfg["show_preflight_on_startup"] = bool(enabled)
+        self._save_cfg()
+
+    def _on_preflight_action(self, item: PreflightItem, dlg: PreflightDialog) -> None:
+        if item.action_kind == "open_ai":
+            dlg.close()
+            self.stack.set_visible_child_name("ai")
+            return
+        if item.action_kind == "install_perms":
+            ok, msg = install_passwordless_permissions()
+            self.show_toast(msg)
+            if ok:
+                self.power_fan_page.refresh_status()
+            dlg.reload()
+            return
+        if item.action_kind == "recover_db":
+            ok, msg = recover_dynamic_boost(allow_pkexec=True)
+            self.show_toast(msg)
+            self.power_fan_page.refresh_status()
+            dlg.reload()
+            return
+        if item.action_kind == "copy_cmd":
+            self.show_toast("Comando copiado! Cole no terminal para instalar e depois clique em Reverificar.")
+
+    def _on_preflight_ask_ai(self, report: PreflightReport, dlg: PreflightDialog) -> None:
+        prompt = format_preflight_for_ai(report, self.monitor.hw_info, self.cpu_power_ctrl.profile)
+        dlg.close()
+        self.stack.set_visible_child_name("ai")
+        self.ai_page.ask_custom_prompt(prompt)
 
     def _on_telemetry_sample(self, sample: TelemetrySample) -> None:
         def apply_ui() -> bool:
@@ -347,39 +511,28 @@ class ModSenseWindow(Adw.ApplicationWindow):
                     f"Stutter Profiler: sessão de {finished_rep.game_name} salva ({len(finished_rep.dips)} quedas)."
                 )
 
+            # Runtime gaming focus & process priority
+            ag_now = sample.active_game
+            if ag_now is not None:
+                if self.cfg.get("inhibit_suspend_in_game", True):
+                    self.inhibit_ctrl.acquire(reason=f"Jogo em execução: {ag_now.name}")
+                if self.cfg.get("prioritize_game_process", True) and ag_now.main_pid not in self._prioritized_pids:
+                    self._prioritized_pids.add(ag_now.main_pid)
+                    prioritize_game_pid(ag_now.main_pid)
+            elif self._pending_launch is None and not self.cfg.get("auto_game_mode", True):
+                self._prioritized_pids.clear()
+                self.inhibit_ctrl.release()
+
             # Auto Game Mode: apply the per-game profile selected on Games page, restore Balanced when closed
             if self.cfg.get("auto_game_mode", True):
                 ag = sample.active_game
                 if ag is not None:
                     self._auto_game_idle_ticks = 0
-                    if self._auto_game_appid != ag.appid:
-                        self._auto_game_appid = ag.appid
-                        if self._auto_game_baseline is None:
-                            self._auto_game_baseline = (
-                                self.cfg.get("power_mode", "balanced"),
-                                bool(self.cfg.get("fan_daemon_active", False)),
-                            )
-                        gcfg = self.cfg.get("games", {}).get(ag.appid, {})
-                        gm = gcfg.get("power_mode")
-                        target_mode = gm if gm in POWER_MODES else self.cfg.get("power_mode", "balanced")
-                        want_fan = bool(gcfg.get("fan_curve", True))
-                        if target_mode != self.cfg.get("power_mode") or want_fan != bool(self.cfg.get("fan_daemon_active", False)):
-                            self.cfg["fan_daemon_active"] = want_fan
-                            self._set_mode_external(target_mode)
-                            self.show_toast(f"Auto Game Mode: {ag.name} ({POWER_MODES.get(target_mode, {}).get('label', target_mode)}).")
-                elif self._auto_game_appid is not None:
+                    self._apply_game_profile(ag.appid, ag.name)
+                elif self._auto_game_appid is not None and self._pending_launch is None:
                     self._auto_game_idle_ticks += 1
                     if self._auto_game_idle_ticks >= 2:
-                        self._auto_game_appid = None
-                        self._auto_game_idle_ticks = 0
-                        if self._auto_game_baseline is not None:
-                            base_mode, base_fan = self._auto_game_baseline
-                            self._auto_game_baseline = None
-                            restore_mode = "balanced" if self.cfg.get("always_start_balanced", True) else base_mode
-                            if restore_mode != self.cfg.get("power_mode") or base_fan != bool(self.cfg.get("fan_daemon_active", False)):
-                                self.cfg["fan_daemon_active"] = base_fan
-                                self._set_mode_external(restore_mode)
-                                self.show_toast(f"Jogo encerrado — perfil restaurado para {POWER_MODES.get(restore_mode, {}).get('label', restore_mode)}.")
+                        self._restore_game_baseline()
 
             # AC / Battery auto-switching (deferred while a game owns Auto Game Mode)
             if self.cfg.get("auto_ac_bat", False) and self._auto_game_appid is None:
@@ -407,8 +560,10 @@ class ModSenseWindow(Adw.ApplicationWindow):
         return False
 
     def _shutdown_workers(self) -> None:
+        self.inhibit_ctrl.release()
         self.tray.stop()
         self.fan_ctrl.stop()
+        self.cpu_power_ctrl.stop()
         self.monitor.stop()
         # Avoid clobbering newer external edits to config.json on exit
         try:
@@ -456,6 +611,10 @@ class ModSenseApplication(Adw.Application):
             self._win.present()
             if needs_terms:
                 GLib.idle_add(lambda: (self._win.show_terms_dialog(read_only=False), False)[-1])
+            else:
+                rep = self._win.run_and_refresh_preflight()
+                if cfg.get("show_preflight_on_startup", True) and rep.warn_count > 0:
+                    GLib.idle_add(lambda: (self._win.show_preflight_dialog(), False)[-1])
             return
         self._win.present()
 

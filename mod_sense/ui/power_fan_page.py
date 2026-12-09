@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -41,6 +44,7 @@ from mod_sense.core.power_fan import (
     set_usb_charging,
 )
 from mod_sense.core.tray import is_autostart_enabled, set_autostart_enabled
+from mod_sense.core.widget_bridge import install_gnome_extension, install_kde_plasmoid
 from mod_sense.ui.charts import FanCurveChartWidget
 
 
@@ -489,6 +493,31 @@ class PowerFanPage(Gtk.ScrolledWindow):
         backup_row.append(export_btn)
         backup_row.append(import_btn)
         tray_card.append(backup_row)
+
+        widgets_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        widgets_lbl = Gtk.Label(
+            label="Widgets para Área de Trabalho (KDE Plasma 6, GNOME e Widget Flutuante para COSMIC/Wayland):",
+            xalign=0,
+        )
+        widgets_lbl.add_css_class("ms-muted")
+        widgets_lbl.set_wrap(True)
+        widgets_lbl.set_hexpand(True)
+        hud_btn = Gtk.Button(label="Abrir Widget Flutuante")
+        hud_btn.add_css_class("suggested-action")
+        hud_btn.connect("clicked", self._on_open_desktop_widget)
+        osd_btn = Gtk.Button(label="Benchmark OSD")
+        osd_btn.set_tooltip_text("Abre a janela compacta de benchmark em tempo real (estilo Afterburner/RTSS)")
+        osd_btn.connect("clicked", self._on_open_desktop_osd)
+        kde_btn = Gtk.Button(label="Instalar KDE Plasma")
+        kde_btn.connect("clicked", self._on_install_kde_widget)
+        gnome_btn = Gtk.Button(label="Instalar GNOME")
+        gnome_btn.connect("clicked", self._on_install_gnome_widget)
+        widgets_row.append(widgets_lbl)
+        widgets_row.append(hud_btn)
+        widgets_row.append(osd_btn)
+        widgets_row.append(kde_btn)
+        widgets_row.append(gnome_btn)
+        tray_card.append(widgets_row)
 
         quit_btn = Gtk.Button(label="Sair Completamente")
         quit_btn.add_css_class("destructive-action")
@@ -1035,6 +1064,36 @@ class PowerFanPage(Gtk.ScrolledWindow):
             self.on_save_cfg()
             if self.on_profile_imported:
                 self.on_profile_imported(self.cfg)
+
+    def _on_open_desktop_widget(self, _btn: Gtk.Button) -> None:
+        ms_bin = shutil.which("mod-sense") or str(Path(sys.argv[0]).resolve())
+        subprocess.Popen(
+            [ms_bin, "--widget"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.toast("Widget flutuante do Mod Sense aberto!")
+
+    def _on_open_desktop_osd(self, _btn: Gtk.Button) -> None:
+        ms_bin = shutil.which("mod-sense") or str(Path(sys.argv[0]).resolve())
+        subprocess.Popen(
+            [ms_bin, "--osd"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.toast("Benchmark OSD em tempo real aberto!")
+
+    def _on_install_kde_widget(self, _btn: Gtk.Button) -> None:
+        _ok, msg = install_kde_plasmoid()
+        self.toast(msg)
+
+    def _on_install_gnome_widget(self, _btn: Gtk.Button) -> None:
+        _ok, msg = install_gnome_extension()
+        self.toast(msg)
 
     def _on_auto_game_toggled(self, sw: Gtk.Switch, _pspec: Any) -> None:
         if self._suppress_signals:

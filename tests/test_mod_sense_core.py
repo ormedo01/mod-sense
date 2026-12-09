@@ -29,8 +29,10 @@ from mod_sense.core.cpu_power import (  # noqa: E402
     detect_cpu_power_profile,
 )
 from mod_sense.core.gamer_extras import (  # noqa: E402
+    MANGOHUD_PRESETS,
     InhibitController,
     prioritize_game_pid,
+    render_mangohud_config,
 )
 from mod_sense.core.power_fan import (  # noqa: E402
     FanCurveController,
@@ -43,7 +45,8 @@ from mod_sense.core.system_tools import (  # noqa: E402
     clean_selected_targets,
     scan_clean_targets,
 )
-from mod_sense.core.telemetry import ActiveGameUsage, HardwareInfo  # noqa: E402
+from mod_sense.core.telemetry import ActiveGameUsage, HardwareInfo, TelemetrySample  # noqa: E402
+from mod_sense.core import widget_bridge  # noqa: E402
 
 
 class TestConfigAndProfiles(unittest.TestCase):
@@ -307,6 +310,74 @@ class TestGamerExtrasAndSystemTools(unittest.TestCase):
             self.assertEqual(removed, 1)
             self.assertEqual(notes, [])
             self.assertFalse(f.exists())
+
+
+class TestWidgetBridge(unittest.TestCase):
+    def test_build_publish_and_command_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_f = Path(td) / "widget_state.json"
+            cmd_f = Path(td) / "widget_cmd.json"
+            hw = HardwareInfo(cpu_model="AMD Ryzen 7 7735HS", gpu_name="NVIDIA GeForce RTX 4050", gpu_power_max_w=75.0)
+            ag = ActiveGameUsage(
+                appid="1766060",
+                name="HumanitZ",
+                main_pid=5555,
+                process_count=4,
+                cpu_pct=22.5,
+                ram_mb=4096.0,
+                ram_pct=18.0,
+                gpu_pct=84.0,
+                likely_using_igpu=False,
+            )
+            sample = TelemetrySample(
+                cpu_pct=24.0,
+                cpu_temp_c=68.0,
+                cpu_power_w=28.4,
+                cpu_clock_mhz=3450.0,
+                ram_pct=52.0,
+                ram_used_gb=12.0,
+                ram_total_gb=23.0,
+                gpu_pct=84.0,
+                gpu_temp_c=63.0,
+                gpu_power_w=64.0,
+                gpu_power_limit_w=75.0,
+                vram_used_mb=5100.0,
+                vram_total_mb=6141.0,
+                vram_pct=83.0,
+                fans_rpm=[("Fan CPU", 3400), ("Fan GPU", 3200)],
+                active_fan_target="46% (>=70°C)",
+                active_game=ag,
+            )
+            cfg = copy.deepcopy(DEFAULT_CONFIG)
+            cfg["power_mode"] = "performance"
+            cpu_cfg = {"enabled": True, "tdp_watts": 40, "max_clock_mhz": 4200}
+
+            with patch.object(widget_bridge, "WIDGET_STATE_FILE", state_f), patch.object(
+                widget_bridge, "WIDGET_CMD_FILE", cmd_f
+            ):
+                payload = widget_bridge.publish_widget_state(sample, hw, cfg, cpu_cfg=cpu_cfg)
+                self.assertEqual(payload["power_mode"], "performance")
+                self.assertEqual(payload["cpu"]["tdp_limit_w"], 40)
+                self.assertEqual(payload["active_game"]["name"], "HumanitZ")
+                cached = widget_bridge.read_widget_state(max_age_s=5.0)
+                self.assertIsNotNone(cached)
+                self.assertEqual(cached["gpu"]["power_w"], 64.0)
+
+                widget_bridge.write_widget_command("set_mode", "balanced")
+                popped = widget_bridge.pop_widget_command()
+                self.assertIsNotNone(popped)
+                self.assertEqual(popped["action"], "set_mode")
+                self.assertEqual(popped["value"], "balanced")
+                self.assertIsNone(widget_bridge.pop_widget_command())
+
+    def test_afterburner_mangohud_preset_rendering(self) -> None:
+        self.assertIn("afterburner", MANGOHUD_PRESETS)
+        rendered = render_mangohud_config("afterburner", font_size=24, glass_opacity_pct=65)
+        self.assertIn("font_size=24", rendered)
+        self.assertIn("background_alpha=0.65", rendered)
+        self.assertIn("gpu_color=57e389", rendered)
+        self.assertIn("cpu_color=4ea8ff", rendered)
+        self.assertIn("text_color=ff8c24", rendered)
 
 
 if __name__ == "__main__":

@@ -15,8 +15,10 @@ from typing import Any, Optional
 
 import psutil
 
-from mod_sense.config import SAVE_BACKUPS_DIR
+from mod_sense.config import DATA_DIR, SAVE_BACKUPS_DIR
 from mod_sense.core.steam_library import IGNORED_APPIDS, SteamGame, _find_library_paths, find_steam_roots
+
+BENCHMARKS_DIR = DATA_DIR / "benchmarks"
 
 _SKIP_DIR_NAMES = {
     "microsoft",
@@ -40,6 +42,45 @@ MANGOHUD_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) 
 MANGOHUD_CONF = MANGOHUD_DIR / "MangoHud.conf"
 
 MANGOHUD_PRESETS: dict[str, dict[str, str]] = {
+    "afterburner": {
+        "label": "Benchmark RTSS / Afterburner (GPU/MEM/CPU/RAM/FPS)",
+        "desc": "Estilo MSI Afterburner / RivaTuner: GPU (°C/%/MHz/Fan), MEM VRAM+Clock, CPU (°C/%/MHz/W), RAM, API+FPS e benchmark (F2).",
+        "config": (
+            "# Mod Sense Preset: afterburner\n"
+            "legacy_layout=0\n"
+            "position=top-left\n"
+            "table_columns=5\n"
+            "font_size=21\n"
+            "background_alpha=0.78\n"
+            "background_color=0a0e16\n"
+            "round_corners=10\n"
+            "gpu_color=57e389\n"
+            "vram_color=57e389\n"
+            "cpu_color=4ea8ff\n"
+            "ram_color=4ea8ff\n"
+            "engine_color=ff9c8a\n"
+            "text_color=ff8c24\n"
+            "fps_color=ffffff\n"
+            "gpu_stats\n"
+            "gpu_temp\n"
+            "gpu_core_clock\n"
+            "gpu_fan\n"
+            "gpu_power\n"
+            "vram\n"
+            "gpu_mem_clock\n"
+            "cpu_stats\n"
+            "cpu_temp\n"
+            "cpu_mhz\n"
+            "cpu_power\n"
+            "ram\n"
+            "engine_version\n"
+            "fps\n"
+            "fps_metrics=avg,0.01\n"
+            "frametime=0\n"
+            "toggle_logging=F2\n"
+            "benchmark_percentiles=97,1\n"
+        ),
+    },
     "compact": {
         "label": "Compacto (FPS + CPU/GPU Temps)",
         "desc": "Discreto no canto superior esquerdo: FPS, 1% low e temperaturas CPU/GPU.",
@@ -366,18 +407,62 @@ def get_mangohud_state() -> dict[str, Any]:
     return {"installed": installed, "config_path": str(MANGOHUD_CONF), "active_preset": preset}
 
 
-def apply_mangohud_preset(preset_key: str) -> tuple[bool, str]:
+def render_mangohud_config(
+    preset_key: str,
+    font_size: Optional[int] = None,
+    glass_opacity_pct: Optional[int] = None,
+) -> str:
+    """Render MangoHud.conf applying custom font_size and frosted background_alpha."""
+    base = MANGOHUD_PRESETS[preset_key]["config"]
+    if preset_key == "off":
+        return base
+    lines = base.splitlines()
+    out: list[str] = []
+    has_font = False
+    has_alpha = False
+    has_out = False
+    bench_dir = str(BENCHMARKS_DIR)
+    for ln in lines:
+        if font_size is not None and ln.startswith("font_size="):
+            mh_fs = max(12, min(42, int(round(font_size))))
+            out.append(f"font_size={mh_fs}")
+            has_font = True
+        elif glass_opacity_pct is not None and ln.startswith("background_alpha="):
+            alpha = max(0.0, min(0.95, float(glass_opacity_pct) / 100.0))
+            out.append(f"background_alpha={alpha:.2f}")
+            has_alpha = True
+        elif ln.startswith("output_folder="):
+            out.append(f"output_folder={bench_dir}")
+            has_out = True
+        else:
+            out.append(ln)
+    if font_size is not None and not has_font:
+        out.append(f"font_size={max(12, min(42, int(round(font_size))))}")
+    if glass_opacity_pct is not None and not has_alpha:
+        out.append(f"background_alpha={max(0.0, min(0.95, float(glass_opacity_pct) / 100.0)):.2f}")
+    if not has_out:
+        out.append(f"output_folder={bench_dir}")
+    return "\n".join(out) + "\n"
+
+
+def apply_mangohud_preset(
+    preset_key: str,
+    font_size: Optional[int] = None,
+    glass_opacity_pct: Optional[int] = None,
+) -> tuple[bool, str]:
     if preset_key not in MANGOHUD_PRESETS:
         return False, f"Preset inválido: {preset_key}"
     try:
         MANGOHUD_DIR.mkdir(parents=True, exist_ok=True)
+        BENCHMARKS_DIR.mkdir(parents=True, exist_ok=True)
         if MANGOHUD_CONF.exists():
             txt = MANGOHUD_CONF.read_text(encoding="utf-8", errors="ignore")
             if "# Mod Sense Preset:" not in txt:
                 bak = MANGOHUD_DIR / "MangoHud.conf.pre-modsense.bak"
                 if not bak.exists():
                     bak.write_text(txt, encoding="utf-8")
-        MANGOHUD_CONF.write_text(MANGOHUD_PRESETS[preset_key]["config"], encoding="utf-8")
+        rendered = render_mangohud_config(preset_key, font_size=font_size, glass_opacity_pct=glass_opacity_pct)
+        MANGOHUD_CONF.write_text(rendered, encoding="utf-8")
         return True, f"Preset MangoHud '{MANGOHUD_PRESETS[preset_key]['label']}' salvo em {MANGOHUD_CONF}."
     except OSError as exc:
         return False, str(exc)

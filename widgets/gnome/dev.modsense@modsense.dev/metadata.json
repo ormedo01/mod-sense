@@ -1,0 +1,8 @@
+{
+  "uuid": "dev.modsense@modsense.dev",
+  "name": "Mod Sense Monitor",
+  "description": "Painel e menu rápido exclusivo do Mod Sense (CPU Watts/Clock, dGPU/VRAM/TGP, Fans RPM, Rede, Jogo Ativo e troca de Modo)",
+  "shell-version": ["45", "46", "47", "48"],
+  "url": "https://github.com/ormedo01/mod-sense",
+  "version": 1
+}

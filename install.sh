@@ -79,10 +79,11 @@ if [ "$MODE" = "system" ]; then
   echo "[Info] Instalando Mod Sense globalmente em $APP_DIR..."
   sudo rm -rf "$APP_DIR"
   sudo mkdir -p "$APP_DIR" "$BIN_DIR" "$ICON_DIR" "$DESK_DIR"
-  sudo cp -r "$SCRIPT_DIR/mod_sense" "$SCRIPT_DIR/packs" "$SCRIPT_DIR/bin" "$SCRIPT_DIR/assets" "$APP_DIR/"
-  sudo chmod +x "$APP_DIR/bin/mod-sense" "$APP_DIR/bin/mod-sense-launch"
+  sudo cp -r "$SCRIPT_DIR/mod_sense" "$SCRIPT_DIR/packs" "$SCRIPT_DIR/bin" "$SCRIPT_DIR/assets" "$SCRIPT_DIR/widgets" "$APP_DIR/"
+  sudo chmod +x "$APP_DIR/bin/mod-sense" "$APP_DIR/bin/mod-sense-launch" "$APP_DIR/bin/mod-sense-ctl"
   sudo ln -sf "$APP_DIR/bin/mod-sense" "$BIN_DIR/mod-sense"
   sudo ln -sf "$APP_DIR/bin/mod-sense-launch" "$BIN_DIR/mod-sense-launch"
+  sudo ln -sf "$APP_DIR/bin/mod-sense-ctl" "$BIN_DIR/mod-sense-ctl"
   sudo cp "$SCRIPT_DIR/assets/mod-sense.svg" "$ICON_DIR/mod-sense.svg"
   for sz in 512 256 128 64 48; do
     sudo mkdir -p "/usr/share/icons/hicolor/${sz}x${sz}/apps"
@@ -100,10 +101,18 @@ else
   echo "[Info] Instalando Mod Sense para o usuário em $APP_DIR..."
   rm -rf "$APP_DIR"
   mkdir -p "$APP_DIR" "$BIN_DIR" "$ICON_DIR" "$DESK_DIR"
-  cp -r "$SCRIPT_DIR/mod_sense" "$SCRIPT_DIR/packs" "$SCRIPT_DIR/bin" "$SCRIPT_DIR/assets" "$APP_DIR/"
-  chmod +x "$APP_DIR/bin/mod-sense" "$APP_DIR/bin/mod-sense-launch"
+  cp -r "$SCRIPT_DIR/mod_sense" "$SCRIPT_DIR/packs" "$SCRIPT_DIR/bin" "$SCRIPT_DIR/assets" "$SCRIPT_DIR/widgets" "$APP_DIR/"
+  chmod +x "$APP_DIR/bin/mod-sense" "$APP_DIR/bin/mod-sense-launch" "$APP_DIR/bin/mod-sense-ctl"
   ln -sf "$APP_DIR/bin/mod-sense" "$BIN_DIR/mod-sense"
   ln -sf "$APP_DIR/bin/mod-sense-launch" "$BIN_DIR/mod-sense-launch"
+  ln -sf "$APP_DIR/bin/mod-sense-ctl" "$BIN_DIR/mod-sense-ctl"
+  if command -v kpackagetool6 >/dev/null 2>&1; then
+    if [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/plasma/plasmoids/dev.modsense.widget" ]; then
+      kpackagetool6 --type Plasma/Applet --upgrade "$APP_DIR/widgets/kde/dev.modsense.widget" >/dev/null 2>&1 || true
+    else
+      kpackagetool6 --type Plasma/Applet --install "$APP_DIR/widgets/kde/dev.modsense.widget" >/dev/null 2>&1 || true
+    fi
+  fi
   cp "$SCRIPT_DIR/assets/mod-sense.svg" "$ICON_DIR/mod-sense.svg"
   for sz in 512 256 128 64 48; do
     mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/${sz}x${sz}/apps"
@@ -117,5 +126,7 @@ fi
 echo ""
 echo "=== Mod Sense instalado com sucesso! ==="
 echo "  - Executar GUI:     $BIN_DIR/mod-sense"
+echo "  - Widget Desktop:   $BIN_DIR/mod-sense --widget"
+echo "  - CLI Widget/Ctl:   $BIN_DIR/mod-sense-ctl status"
 echo "  - Wrapper Steam:    $BIN_DIR/mod-sense-launch <appid> %command%"
 echo "  - Menu do sistema:  Mod Sense (categoria Jogos / Utilitários)"

@@ -24,10 +24,11 @@ optdepends=(
 package() {
   cd "$startdir/../.."
   install -dm755 "$pkgdir/usr/share/mod-sense" "$pkgdir/usr/bin"
-  cp -r mod_sense packs bin assets "$pkgdir/usr/share/mod-sense/"
-  chmod +x "$pkgdir/usr/share/mod-sense/bin/mod-sense" "$pkgdir/usr/share/mod-sense/bin/mod-sense-launch"
+  cp -r mod_sense packs bin assets widgets "$pkgdir/usr/share/mod-sense/"
+  chmod +x "$pkgdir/usr/share/mod-sense/bin/mod-sense" "$pkgdir/usr/share/mod-sense/bin/mod-sense-launch" "$pkgdir/usr/share/mod-sense/bin/mod-sense-ctl"
   ln -sf /usr/share/mod-sense/bin/mod-sense "$pkgdir/usr/bin/mod-sense"
   ln -sf /usr/share/mod-sense/bin/mod-sense-launch "$pkgdir/usr/bin/mod-sense-launch"
+  ln -sf /usr/share/mod-sense/bin/mod-sense-ctl "$pkgdir/usr/bin/mod-sense-ctl"
   install -Dm644 assets/mod-sense.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mod-sense.svg"
   for sz in 512 256 128 64 48; do
     install -Dm644 "assets/icons/mod-sense-${sz}.png" "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/mod-sense.png"

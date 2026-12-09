@@ -22,10 +22,11 @@ backups, and hybrid OpenCode/OpenRouter AI optimization assistant.
 
 %install
 mkdir -p %{buildroot}%{_datadir}/mod-sense %{buildroot}%{_bindir}
-cp -r %{_sourcedir}/mod_sense %{_sourcedir}/packs %{_sourcedir}/bin %{_sourcedir}/assets %{buildroot}%{_datadir}/mod-sense/
-chmod +x %{buildroot}%{_datadir}/mod-sense/bin/mod-sense %{buildroot}%{_datadir}/mod-sense/bin/mod-sense-launch
+cp -r %{_sourcedir}/mod_sense %{_sourcedir}/packs %{_sourcedir}/bin %{_sourcedir}/assets %{_sourcedir}/widgets %{buildroot}%{_datadir}/mod-sense/
+chmod +x %{buildroot}%{_datadir}/mod-sense/bin/mod-sense %{buildroot}%{_datadir}/mod-sense/bin/mod-sense-launch %{buildroot}%{_datadir}/mod-sense/bin/mod-sense-ctl
 ln -sf %{_datadir}/mod-sense/bin/mod-sense %{buildroot}%{_bindir}/mod-sense
 ln -sf %{_datadir}/mod-sense/bin/mod-sense-launch %{buildroot}%{_bindir}/mod-sense-launch
+ln -sf %{_datadir}/mod-sense/bin/mod-sense-ctl %{buildroot}%{_bindir}/mod-sense-ctl
 install -Dm644 %{_sourcedir}/assets/mod-sense.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/mod-sense.svg
 for sz in 512 256 128 64 48; do
   install -Dm644 %{_sourcedir}/assets/icons/mod-sense-${sz}.png %{buildroot}%{_datadir}/icons/hicolor/${sz}x${sz}/apps/mod-sense.png
@@ -35,6 +36,7 @@ install -Dm644 %{_sourcedir}/assets/mod-sense.desktop %{buildroot}%{_datadir}/ap
 %files
 %{_bindir}/mod-sense
 %{_bindir}/mod-sense-launch
+%{_bindir}/mod-sense-ctl
 %{_datadir}/mod-sense
 %{_datadir}/icons/hicolor/*/apps/mod-sense.*
 %{_datadir}/applications/mod-sense.desktop

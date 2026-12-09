@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Lightweight telemetry & desktop-widget control CLI for Mod Sense (KDE, GNOME, COSMIC, Waybar)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+CANDIDATE_ROOTS = [
+    Path(__file__).resolve().parent.parent,
+    Path("/usr/share/mod-sense"),
+    Path("/opt/mod-sense"),
+    Path.home() / ".local/share/mod-sense/app",
+]
+
+for root in CANDIDATE_ROOTS:
+    if (root / "mod_sense/config.py").exists():
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        break
+
+import psutil  # noqa: E402
+from mod_sense.config import POWER_MODES, load_config, save_config  # noqa: E402
+from mod_sense.core.cpu_power import apply_cpu_power_settings  # noqa: E402
+from mod_sense.core.power_fan import apply_power_mode  # noqa: E402
+from mod_sense.core.steam_library import scan_all_games  # noqa: E402
+from mod_sense.core.telemetry import TelemetryMonitor  # noqa: E402
+from mod_sense.core.widget_bridge import (  # noqa: E402
+    build_widget_payload,
+    install_gnome_extension,
+    install_kde_plasmoid,
+    read_widget_state,
+    write_widget_command,
+)
+
+
+def _is_gui_daemon_running() -> bool:
+    for p in psutil.process_iter(["cmdline"]):
+        cmd = " ".join(p.info.get("cmdline") or [])
+        if ("/mod-sense" in cmd or "mod_sense.app" in cmd) and "mod-sense-launch" not in cmd and "mod-sense-ctl" not in cmd and "--widget" not in cmd:
+            return True
+    return False
+
+
+def _get_live_payload(force_fresh: bool = False) -> dict:
+    if not force_fresh:
+        cached = read_widget_state(max_age_s=4.0)
+        if cached is not None:
+            return cached
+    cfg = load_config()
+    mon = TelemetryMonitor()
+    try:
+        mon.set_tracked_games(scan_all_games())
+    except Exception:
+        pass
+    sample = mon.collect_once()
+    pm = cfg.get("power_mode", "balanced")
+    return build_widget_payload(sample, mon.hw_info, cfg, cpu_cfg=cfg.get("cpu_power", {}).get(pm, {}), source="standalone")
+
+
+def _format_waybar(data: dict) -> dict:
+    cpu = data.get("cpu", {})
+    gpu = data.get("gpu", {})
+    fans = data.get("fans", {})
+    ag = data.get("active_game")
+    ct = f"{cpu['temp_c']:.0f}°C" if cpu.get("temp_c") is not None else "--"
+    cw = f"{cpu['power_w']:.0f}W" if cpu.get("power_w") is not None else "--"
+    gt = f"{gpu['temp_c']:.0f}°C" if gpu.get("temp_c") is not None else "--"
+    gp = f"{gpu['pct']:.0f}%" if gpu.get("pct") is not None else "--"
+    text = f"⚡ {data.get('power_mode_label', 'Bal')} | CPU {cpu.get('pct', 0):.0f}% {ct} {cw} | GPU {gp} {gt}"
+    if ag:
+        text = f"🎮 {ag['name']} | " + text
+    fan_items = "  ".join(f"{f['name']}: {f['rpm']} RPM" for f in fans.get("items", []))
+    tip = (
+        f"Mod Sense ({data.get('power_mode_label')})\n"
+        f"CPU: {cpu.get('pct', 0):.0f}% • {ct} • {cw} • {cpu.get('clock_mhz') or '--'} MHz\n"
+        f"RAM: {data.get('ram', {}).get('used_gb', 0):.1f}/{data.get('ram', {}).get('total_gb', 0):.0f} GB\n"
+        f"GPU: {gp} • {gt} • {gpu.get('power_w') or '--'} W\n"
+        f"Fans: {fan_items or 'Auto EC'} ({fans.get('target', 'Auto')})"
+    )
+    css_cls = "warning" if data.get("thermal_level") in ("warn", "crit") else "normal"
+    return {"text": text, "tooltip": tip, "class": css_cls}
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    cmd = args[0] if args else "status"
+
+    if cmd == "status":
+        fresh = "--fresh" in args
+        print(json.dumps(_get_live_payload(force_fresh=fresh), ensure_ascii=False))
+        return 0
+
+    if cmd == "waybar":
+        print(json.dumps(_format_waybar(_get_live_payload()), ensure_ascii=False))
+        return 0
+
+    if cmd == "set-mode" and len(args) >= 2:
+        mode = args[1]
+        if mode not in POWER_MODES:
+            print(f"Modo inválido: {mode}", file=sys.stderr)
+            return 2
+        if _is_gui_daemon_running():
+            write_widget_command("set_mode", mode)
+        else:
+            cfg = load_config()
+            cfg["power_mode"] = mode
+            save_config(cfg)
+            apply_power_mode(mode, allow_pkexec=False)
+            cc = cfg.get("cpu_power", {}).get(mode, {})
+            if cc.get("enabled"):
+                apply_cpu_power_settings(cc, allow_pkexec=False)
+        return 0
+
+    if cmd == "toggle-fans":
+        if _is_gui_daemon_running():
+            write_widget_command("toggle_fans", "")
+        else:
+            cfg = load_config()
+            cfg["fan_daemon_active"] = not bool(cfg.get("fan_daemon_active", False))
+            save_config(cfg)
+        return 0
+
+    if cmd == "open-app":
+        if _is_gui_daemon_running():
+            write_widget_command("present_app", "")
+        else:
+            ms_bin = shutil.which("mod-sense") or str(Path(__file__).resolve().parent / "mod-sense")
+            subprocess.Popen([ms_bin], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return 0
+
+    if cmd == "toggle-widget":
+        ms_bin = shutil.which("mod-sense") or str(Path(__file__).resolve().parent / "mod-sense")
+        subprocess.Popen([ms_bin, "--widget"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return 0
+
+    if cmd == "toggle-osd":
+        ms_bin = shutil.which("mod-sense") or str(Path(__file__).resolve().parent / "mod-sense")
+        subprocess.Popen([ms_bin, "--osd"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return 0
+
+    if cmd == "install-kde":
+        ok, msg = install_kde_plasmoid()
+        print(msg)
+        return 0 if ok else 1
+
+    if cmd == "install-gnome":
+        ok, msg = install_gnome_extension()
+        print(msg)
+        return 0 if ok else 1
+
+    print("Uso: mod-sense-ctl [status|waybar|set-mode <eco|balanced|performance>|toggle-fans|open-app|toggle-widget|toggle-osd|install-kde|install-gnome]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

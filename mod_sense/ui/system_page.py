@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import shutil
+import subprocess
+import sys
 import threading
-from typing import Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 import gi
 
@@ -12,6 +15,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import GLib, Gtk, Pango
 
+from mod_sense.config import load_config, save_config
 from mod_sense.core.gamer_extras import (
     MANGOHUD_PRESETS,
     GamerCleanTarget,
@@ -20,6 +24,7 @@ from mod_sense.core.gamer_extras import (
     clean_gamer_targets,
     get_mangohud_state,
     inspect_kernel_gaming_params,
+    render_mangohud_config,
     scan_gamer_junk,
 )
 from mod_sense.core.gaming_env import (
@@ -48,9 +53,17 @@ def _fmt_size(num_bytes: int) -> str:
 
 
 class SystemPage(Gtk.Box):
-    def __init__(self, toast_fn: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        toast_fn: Callable[[str], None],
+        cfg: Optional[dict[str, Any]] = None,
+        on_save_cfg: Optional[Callable[[], None]] = None,
+    ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.toast = toast_fn
+        self.cfg = cfg if cfg is not None else load_config()
+        self.on_save_cfg = on_save_cfg
+        self._suppress_osd = False
         self._library_paths: list[Path] = []
         self._games: list[object] = []
         self._ge_busy = False
@@ -657,10 +670,55 @@ class SystemPage(Gtk.Box):
         self.mh_apply_btn = Gtk.Button(label="Aplicar Preset")
         self.mh_apply_btn.add_css_class("suggested-action")
         self.mh_apply_btn.connect("clicked", self._on_apply_mangohud)
+        self.mh_osd_btn = Gtk.Button(label="Abrir Benchmark OSD")
+        self.mh_osd_btn.set_tooltip_text("Abre a janela flutuante em tempo real estilo Afterburner / RTSS")
+        self.mh_osd_btn.connect("clicked", self._on_open_osd_window)
         mh_hdr.append(mh_box)
         mh_hdr.append(self.mh_combo)
         mh_hdr.append(self.mh_apply_btn)
+        mh_hdr.append(self.mh_osd_btn)
         mh_card.append(mh_hdr)
+
+        osd_cfg_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        osd_fs_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        osd_fs_box.set_hexpand(True)
+        osd_fs_box.append(Gtk.Label(label="Fonte do OSD:"))
+        fs_adj = Gtk.Adjustment(
+            value=max(10, min(28, int(self.cfg.get("osd_font_size", 15)))),
+            lower=10,
+            upper=28,
+            step_increment=1,
+            page_increment=2,
+        )
+        self.mh_font_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=fs_adj)
+        self.mh_font_scale.set_digits(0)
+        self.mh_font_scale.set_hexpand(True)
+        self.mh_font_scale.connect("value-changed", self._on_osd_visual_changed)
+        self.mh_font_val = Gtk.Label(label=f"{int(self.cfg.get('osd_font_size', 15))} px")
+        osd_fs_box.append(self.mh_font_scale)
+        osd_fs_box.append(self.mh_font_val)
+
+        osd_gl_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        osd_gl_box.set_hexpand(True)
+        osd_gl_box.append(Gtk.Label(label="Densidade Glass:"))
+        gl_adj = Gtk.Adjustment(
+            value=max(0, min(95, int(self.cfg.get("osd_glass_opacity", 78)))),
+            lower=0,
+            upper=95,
+            step_increment=5,
+            page_increment=10,
+        )
+        self.mh_glass_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=gl_adj)
+        self.mh_glass_scale.set_digits(0)
+        self.mh_glass_scale.set_hexpand(True)
+        self.mh_glass_scale.connect("value-changed", self._on_osd_visual_changed)
+        self.mh_glass_val = Gtk.Label(label=f"{int(self.cfg.get('osd_glass_opacity', 78))}%")
+        osd_gl_box.append(self.mh_glass_scale)
+        osd_gl_box.append(self.mh_glass_val)
+
+        osd_cfg_row.append(osd_fs_box)
+        osd_cfg_row.append(osd_gl_box)
+        mh_card.append(osd_cfg_row)
 
         self.mh_preview_lbl = Gtk.Label(label="", xalign=0)
         self.mh_preview_lbl.add_css_class("ms-code")
@@ -776,18 +834,54 @@ class SystemPage(Gtk.Box):
             self.kern_list_box.append(row)
         self.kn_apply_btn.set_sensitive(has_warn)
 
+    def _on_osd_visual_changed(self, *_args: object) -> None:
+        if self._suppress_osd:
+            return
+        fs = int(round(self.mh_font_scale.get_value()))
+        op = int(round(self.mh_glass_scale.get_value()))
+        self.cfg["osd_font_size"] = fs
+        self.cfg["osd_glass_opacity"] = op
+        self.mh_font_val.set_text(f"{fs} px")
+        self.mh_glass_val.set_text(f"{op}%")
+        if self.on_save_cfg:
+            self.on_save_cfg()
+        else:
+            save_config(self.cfg)
+        self._on_mh_combo_changed()
+
+    def _on_open_osd_window(self, _btn: Gtk.Button) -> None:
+        ms_bin = shutil.which("mod-sense") or str(Path(sys.argv[0]).resolve())
+        subprocess.Popen(
+            [ms_bin, "--osd"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.toast("Janela Benchmark OSD aberta!")
+
     def _on_mh_combo_changed(self, *_args: object) -> None:
         idx = self.mh_combo.get_selected()
         if 0 <= idx < len(self._mh_keys):
             key = self._mh_keys[idx]
             spec = MANGOHUD_PRESETS[key]
-            self.mh_preview_lbl.set_text(f"{spec['desc']}\n\n{spec['config'].strip()}")
+            fs = int(round(self.mh_font_scale.get_value() * 1.4)) if hasattr(self, "mh_font_scale") else None
+            op = int(round(self.mh_glass_scale.get_value())) if hasattr(self, "mh_glass_scale") else None
+            rendered = render_mangohud_config(key, font_size=fs, glass_opacity_pct=op).strip()
+            self.mh_preview_lbl.set_text(f"{spec['desc']}\n\n{rendered}")
 
     def _on_apply_mangohud(self, _btn: Gtk.Button) -> None:
         idx = self.mh_combo.get_selected()
         if 0 <= idx < len(self._mh_keys):
             key = self._mh_keys[idx]
-            ok, msg = apply_mangohud_preset(key)
+            fs = int(round(self.mh_font_scale.get_value() * 1.4)) if hasattr(self, "mh_font_scale") else None
+            op = int(round(self.mh_glass_scale.get_value())) if hasattr(self, "mh_glass_scale") else None
+            self.cfg["mangohud_preset"] = key
+            if self.on_save_cfg:
+                self.on_save_cfg()
+            else:
+                save_config(self.cfg)
+            ok, msg = apply_mangohud_preset(key, font_size=fs, glass_opacity_pct=op)
             self.toast(msg)
             if ok:
                 self.refresh_gaming_env()

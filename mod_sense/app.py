@@ -32,6 +32,7 @@ from mod_sense.core.steam_library import scan_all_games
 from mod_sense.core.stutter_profiler import ProfilerReport, StutterProfiler
 from mod_sense.core.telemetry import TelemetryMonitor, TelemetrySample
 from mod_sense.core.tray import SystemTrayIcon, is_autostart_enabled, set_autostart_enabled
+from mod_sense.core.widget_bridge import pop_widget_command, publish_widget_state
 from mod_sense.ui.ai_page import AIPage
 from mod_sense.ui.dashboard_page import DashboardPage
 from mod_sense.ui.games_page import GamesPage
@@ -169,7 +170,7 @@ class ModSenseWindow(Adw.ApplicationWindow):
             toast_fn=self.show_toast,
             on_llm_config_changed=self._refresh_profiler_gate,
         )
-        self.system_page = SystemPage(toast_fn=self.show_toast)
+        self.system_page = SystemPage(toast_fn=self.show_toast, cfg=self.cfg, on_save_cfg=self._save_cfg)
 
         self._add_stack_page(self.dashboard_page, "dashboard", "Monitor", "utilities-system-monitor-symbolic")
         self._add_stack_page(self.power_fan_page, "power_fan", "Energia & Fans", "weather-windy-symbolic")
@@ -548,6 +549,37 @@ class ModSenseWindow(Adw.ApplicationWindow):
                 gt = f"{sample.gpu_temp_c:.0f}°C" if sample.gpu_temp_c is not None else "--"
                 self.tray.update_tooltip(f"Mod Sense • CPU {ct} | GPU {gt} | {sample.active_fan_target}")
 
+            # Handle external widget commands & publish live 1 Hz widget telemetry JSON
+            wcmd = pop_widget_command()
+            if wcmd:
+                act = wcmd.get("action")
+                val = str(wcmd.get("value", ""))
+                if act == "set_mode" and val in POWER_MODES:
+                    self._set_mode_external(val)
+                elif act == "toggle_fans":
+                    new_fan = not bool(self.cfg.get("fan_daemon_active", False))
+                    self.cfg["fan_daemon_active"] = new_fan
+                    self._save_cfg()
+                    self.power_fan_page.sync_mode_selection(self.cfg.get("power_mode", "balanced"))
+                    self.fan_ctrl.update_curve(
+                        self.cfg.get("power_mode", "balanced"),
+                        self.cfg["fan_curves"][self.cfg.get("power_mode", "balanced")],
+                        new_fan,
+                        hysteresis=bool(self.cfg.get("fan_hysteresis", True)),
+                        sensor_mode=str(self.cfg.get("fan_sensor_mode", "smoothed")),
+                    )
+                    self.show_toast("Curva de fans ativada." if new_fan else "Fans devolvidas para Auto EC.")
+                elif act == "present_app":
+                    self.present()
+
+            publish_widget_state(
+                sample,
+                self.monitor.hw_info,
+                self.cfg,
+                cpu_cfg=self._effective_cpu_cfg(self.cfg.get("power_mode", "balanced")),
+                source="daemon",
+            )
+
             return False
 
         GLib.idle_add(apply_ui)
@@ -634,6 +666,22 @@ def _set_process_name(name: str = "Mod Sense") -> None:
 
 
 def main() -> int:
+    if "--osd" in sys.argv:
+        _set_process_name("Mod Sense OSD")
+        from mod_sense.ui.desktop_osd import DesktopOsdApplication
+
+        clean_args = [a for a in sys.argv if a != "--osd"]
+        oapp = DesktopOsdApplication()
+        return oapp.run(clean_args)
+
+    if "--widget" in sys.argv:
+        _set_process_name("Mod Sense HUD")
+        from mod_sense.ui.desktop_widget import DesktopWidgetApplication
+
+        clean_args = [a for a in sys.argv if a != "--widget"]
+        wapp = DesktopWidgetApplication()
+        return wapp.run(clean_args)
+
     _set_process_name("Mod Sense")
     start_minimized = "--minimized" in sys.argv
     clean_args = [a for a in sys.argv if a != "--minimized"]

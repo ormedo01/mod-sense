@@ -14,10 +14,11 @@ mkdir -p "$BUILD_DIR/DEBIAN" \
          "$BUILD_DIR/usr/share/icons/hicolor/scalable/apps" \
          "$BUILD_DIR/usr/share/applications"
 
-cp -r "$ROOT_DIR/mod_sense" "$ROOT_DIR/packs" "$ROOT_DIR/bin" "$ROOT_DIR/assets" "$BUILD_DIR/usr/share/mod-sense/"
-chmod +x "$BUILD_DIR/usr/share/mod-sense/bin/mod-sense" "$BUILD_DIR/usr/share/mod-sense/bin/mod-sense-launch"
+cp -r "$ROOT_DIR/mod_sense" "$ROOT_DIR/packs" "$ROOT_DIR/bin" "$ROOT_DIR/assets" "$ROOT_DIR/widgets" "$BUILD_DIR/usr/share/mod-sense/"
+chmod +x "$BUILD_DIR/usr/share/mod-sense/bin/mod-sense" "$BUILD_DIR/usr/share/mod-sense/bin/mod-sense-launch" "$BUILD_DIR/usr/share/mod-sense/bin/mod-sense-ctl"
 ln -sf /usr/share/mod-sense/bin/mod-sense "$BUILD_DIR/usr/bin/mod-sense"
 ln -sf /usr/share/mod-sense/bin/mod-sense-launch "$BUILD_DIR/usr/bin/mod-sense-launch"
+ln -sf /usr/share/mod-sense/bin/mod-sense-ctl "$BUILD_DIR/usr/bin/mod-sense-ctl"
 cp "$ROOT_DIR/assets/mod-sense.svg" "$BUILD_DIR/usr/share/icons/hicolor/scalable/apps/mod-sense.svg"
 for sz in 512 256 128 64 48; do
   mkdir -p "$BUILD_DIR/usr/share/icons/hicolor/${sz}x${sz}/apps"

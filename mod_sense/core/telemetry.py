@@ -69,6 +69,8 @@ class TelemetrySample:
     gpu_power_w: Optional[float] = None
     gpu_power_limit_w: Optional[float] = None
     gpu_clock_mhz: Optional[float] = None
+    gpu_mem_clock_mhz: Optional[float] = None
+    gpu_fan_pct: Optional[float] = None
     vram_used_mb: Optional[float] = None
     vram_total_mb: Optional[float] = None
     vram_pct: Optional[float] = None
@@ -371,7 +373,7 @@ class TelemetryMonitor:
             out = subprocess.check_output(
                 [
                     "nvidia-smi",
-                    "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit,clocks.gr,clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown,clocks_throttle_reasons.sw_power_cap",
+                    "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit,clocks.gr,clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown,clocks_throttle_reasons.sw_power_cap,clocks.mem,fan.speed",
                     "--format=csv,noheader,nounits",
                 ],
                 text=True,
@@ -399,6 +401,8 @@ class TelemetryMonitor:
             sample.gpu_power_w = pflt(4)
             sample.gpu_power_limit_w = pflt(5)
             sample.gpu_clock_mhz = pflt(6)
+            sample.gpu_mem_clock_mhz = pflt(10)
+            sample.gpu_fan_pct = pflt(11)
 
             flags: list[str] = []
             if len(parts) > 8 and (parts[7].strip().lower() == "active" or parts[8].strip().lower() == "active"):

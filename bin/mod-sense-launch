@@ -182,6 +182,17 @@ def main() -> int:
 
     if use_mangohud:
         env["MANGOHUD"] = "1"
+        if "MANGOHUD_CONFIG" not in env:
+            try:
+                osd_fs = int(cfg.get("osd_font_size", 15) or 15)
+                osd_gl = int(cfg.get("osd_glass_opacity", 78) or 78)
+                mh_fs = max(12, min(42, int(round(osd_fs * 1.4))))
+                mh_alpha = max(0.0, min(0.95, float(osd_gl) / 100.0))
+                bench_dir = Path.home() / ".local/share/mod-sense/benchmarks"
+                bench_dir.mkdir(parents=True, exist_ok=True)
+                env["MANGOHUD_CONFIG"] = f"font_size={mh_fs},background_alpha={mh_alpha:.2f},output_folder={bench_dir}"
+            except Exception:
+                pass
 
     if fps_limit > 0:
         env["DXVK_FRAME_RATE"] = str(fps_limit)

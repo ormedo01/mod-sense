@@ -1,0 +1,23 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Mod Sense"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Monitor exclusivo do Mod Sense (CPU Watts/Clock, dGPU/VRAM/TGP, iGPU, Fans RPM, Rede, Jogo Ativo e troca de Modo)",
+        "EnabledByDefault": true,
+        "Icon": "mod-sense",
+        "Id": "dev.modsense.widget",
+        "License": "MIT",
+        "Name": "Mod Sense Monitor",
+        "Version": "1.0.0",
+        "Website": "https://github.com/ormedo01/mod-sense"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-Provides": [
+        "org.kde.plasma"
+    ]
+}

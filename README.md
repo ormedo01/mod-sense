@@ -25,6 +25,7 @@
    - [Gerenciador de Mods & Editor Rápido](#4-gerenciador-de-mods--editor-rápido-mods)
    - [Gerenciador de Processos, Limpeza Gamer & Saúde Linux](#5-processos-ao-vivo-limpeza-gamer--proton-ge-processos)
    - [Assistente IA Otimizador](#6-ia-otimizador-opencode-cli--openrouter--apis-ia-otimizador)
+   - [Widgets de Área de Trabalho & Benchmark OSD](#7-widgets-de-área-de-trabalho--benchmark-osd-kde-plasma-6-gnome-cosmic--rtss)
 3. [Como Funciona Internamente (Arquitetura)](#como-funciona-internamente-arquitetura)
 4. [Instalação Multi-Distro](#instalação-multi-distro)
 5. [Gerar Pacotes Nativos (.pkg.tar.zst, .deb, .rpm)](#gerar-pacotes-nativos-da-distro)
@@ -115,6 +116,10 @@ O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de qu
   - Limitador de carga em **80%** (`battery_limiter`) e configuração de **USB Charging** (`0% / 10% / 20% / 30%`).
 - **Bandeja do Sistema (`StatusNotifierItem` / DBusMenu)**:
   - Ícone nativo na barra do KDE Plasma / GNOME / XFCE com tooltip térmico ao vivo e menu de contexto com **`✓`** no modo ativo e **`✓ Iniciar com o sistema`**.
+- **Widgets para Área de Trabalho (KDE Plasma 6, GNOME, COSMIC/Wayland)**:
+  - **Plasmoid KDE Plasma 6 (`dev.modsense.widget`)**: widget glassmorphism QML nativo para área de trabalho e painel com sparklines de Rede, barras segmentadas LED de CPU/RAM/GPU/VRAM, CPU Watts/TDP/Clock, TGP/Dynamic Boost, Fans RPM, alerta `⚠ Usando iGPU` e troca rápida de modo (**Eco / Balanceado / Performance**). Instalável em 1 clique na aba **Energia & Fans** ou automaticamente pelo `./install.sh`.
+  - **Extensão GNOME Shell (`dev.modsense@modsense.dev`)**: indicador no painel superior com card completo e controles de modo/fans/widget.
+  - **Widget Flutuante Nativo (`mod-sense --widget`) + CLI (`mod-sense-ctl`)**: janela GTK4/Cairo translúcida arrastável para **COSMIC**, **GNOME**, **KDE** e **Hyprland/Sway**, além de saída JSON (`mod-sense-ctl status` e `mod-sense-ctl waybar`).
 
 ---
 
@@ -166,7 +171,7 @@ Dividida em 3 sub-abas acessíveis no canto superior direito:
    - **Limpeza Gamer**: logs antigos da Steam/Proton, **Shader Caches de jogos desinstalados**, cache de shaders NVIDIA/Mesa, e detecção segura de **prefixos `compatdata` órfãos** (cruzando todos os `appmanifest_*.acf` instalados para nunca marcar jogos ativos ou runtimes do Proton).
 3. **Proton-GE & Saúde Gamer**:
    - **Instalador Proton-GE em 1 Clique**: consulta a release mais recente no GitHub (`GloriousEggroll/proton-ge-custom`), baixa, verifica e extrai direto em `compatibilitytools.d`.
-   - **Configurador Visual do MangoHud**: aplica presets prontos (**Compacto**, **Completo**, **Minimalista FPS**, **Sem Overlay**) em `~/.config/MangoHud/MangoHud.conf` com backup prévio `.pre-modsense.bak`.
+   - **Configurador Visual do MangoHud & Benchmark OSD (`--osd`)**: aplica presets prontos (**Benchmark RTSS / Afterburner**, **Compacto**, **Completo**, **Minimalista FPS**, **Sem Overlay**) em `~/.config/MangoHud/MangoHud.conf` com backup prévio `.pre-modsense.bak`, além de janela flutuante em tempo real **`mod-sense --osd`** com **tamanho de fonte** e **densidade do fundo Glass** configuráveis ao vivo (também sincronizados com o MangoHud in-game).
    - **Parâmetros de Kernel & Latência Gamer**: inspeciona `vm.max_map_count`, `kernel.split_lock_mitigate`, `Swap/ZRAM`, `CPU Scheduler/Governor` (`sched_ext`) e `Transparent HugePages`, com botão **`Aplicar Tuning Seguro (sysctl)`** em `/etc/sysctl.d/99-mod-sense-gaming.conf`.
 
 ---
@@ -179,6 +184,29 @@ Dividida em 3 sub-abas acessíveis no canto superior direito:
   - **OpenCode CLI (agente local)**: executa análises diretamente na pasta do jogo selecionado ou abre uma sessão no terminal no diretório do jogo.
   - **OpenRouter API / APIs OpenAI-compatíveis** (Ollama, LM Studio, OpenAI): chave armazenada localmente em `~/.config/mod-sense/secrets.json` com permissão restrita `0600`.
 - **Contexto Inteligente**: injeta no prompt o hardware detectado, versão de driver, modo de energia, engine e diretório do jogo selecionado, além de atalhos rápidos para **Diagnosticar travamentos**, **Gerar `Engine.ini` + `dxvk.conf`**, **Criar script Lua UE4SS** e **`Salvar Último Código no Jogo`**.
+
+---
+
+### 7. Widgets de Área de Trabalho & Benchmark OSD (`KDE Plasma 6`, `GNOME`, `COSMIC` & `RTSS`)
+
+O **Mod Sense** estende a telemetria e os controles exclusivos do sistema para a área de trabalho e para cima dos jogos sem duplicar leituras do `nvidia-smi` (via ponte 1 Hz `widget_state.json` + CLI `mod-sense-ctl`):
+
+| Widget Nativo KDE Plasma 6 (`dev.modsense.widget`) | Widget Flutuante GTK4/Cairo (`mod-sense --widget`) | Benchmark OSD em Tempo Real (`mod-sense --osd`) |
+| :---: | :---: | :---: |
+| ![Widget Nativo KDE Plasma 6](assets/prints/widget-kde.png) | ![Widget Flutuante GTK4/Cairo](assets/prints/widget-flutuante.png) | ![Benchmark OSD em Tempo Real](assets/prints/benchmark-osd.png) |
+
+- **Plasmoid Nativo KDE Plasma 6 (`dev.modsense.widget`)**:
+  - Widget QML translúcido instalável automaticamente pelo `./install.sh` (ou em 1 clique na aba **Energia & Fans**) para fixar na **Área de Trabalho** ou no **Painel**.
+  - Exibe sparklines de Rede, barras segmentadas LED de CPU/RAM/GPU/VRAM, Watts/TDP da CPU, TGP/Dynamic Boost da GPU, RPM das fans + botão alternador da curva, jogo em execução + alerta `⚠ Usando iGPU`, seletor de modo (`Eco / Balanceado / Performance`) e botão rápido **`OSD`**.
+- **Widget Flutuante Universal (`mod-sense --widget`)**:
+  - Janela GTK4 + Cairo translúcida sem bordas e arrastável (`dev.modsense.Widget`), pensada para funcionar perfeitamente também no **System76 COSMIC**, **GNOME** e compositores Wayland (**Hyprland/Sway**).
+- **Extensão GNOME Shell (`dev.modsense@modsense.dev`)**:
+  - Indicador no painel superior do GNOME (45–48) com popup glassmorphism completo, troca rápida de modo e atalhos para alternar fans ou abrir `--widget`. Instale com `mod-sense-ctl install-gnome` ou pelo botão **`Instalar GNOME`** em **Energia & Fans**.
+- **Benchmark OSD em Tempo Real (`mod-sense --osd`) & Preset MangoHud `Benchmark RTSS / Afterburner`**:
+  - Mini janela estilizada estilo MSI Afterburner / RivaTuner com **`GPU` (°C / % / MHz / W)**, **`MEM` (VRAM MB / MemClock MHz / %)**, **`CPU` (°C / % / MHz / W)**, **`RAM` (MB / % / Fans RPM)**, jogo ativo e resumo de sessão **`BENCH` (Min / Méd / Máx)** com reset (`↺`).
+  - No menu **`⚙`** do próprio OSD (e na aba **Processos → Proton-GE & Saúde Gamer**), você ajusta em tempo real o **Tamanho da Fonte (`10–28 px`)** e a **Densidade do Fundo Glass (`0%–95%`)**, podendo clicar em **`Aplicar no MangoHud In-Game`** para levar exatamente o mesmo layout/fonte/transparência para dentro de jogos em tela cheia exclusiva (`MANGOHUD=1`, gravação CSV com `F2`).
+- **CLI & Integração Waybar / COSMIC (`mod-sense-ctl`)**:
+  - Suporta `status`, `waybar` (JSON formatado com tooltip), `set-mode <eco|balanced|performance>`, `toggle-fans`, `open-app`, `toggle-widget`, `toggle-osd`, `install-kde` e `install-gnome`.
 
 ---
 
@@ -244,8 +272,11 @@ cd mod-sense
 
 Após instalar:
 ```bash
-mod-sense          # Abre a interface gráfica
-mod-sense --minimized   # Inicia minimizado na bandeja do sistema
+mod-sense                # Abre a interface gráfica principal
+mod-sense --minimized    # Inicia minimizado na bandeja do sistema
+mod-sense --widget       # Abre o Widget flutuante de área de trabalho (COSMIC/GNOME/KDE)
+mod-sense --osd          # Abre a janela Benchmark OSD em tempo real
+mod-sense-ctl status     # Consulta telemetria JSON ao vivo (ou 'waybar', 'set-mode', 'install-kde', 'install-gnome')
 ```
 
 ### Desinstalação
@@ -289,8 +320,12 @@ Na aba **Energia & Fans**, o botão **`Ativar Controle Sem Senha`** usa o `pkexe
 ```text
 mod-sense/
 ├── bin/
-│   ├── mod-sense                  # Entrypoint CLI/GUI
+│   ├── mod-sense                  # Entrypoint CLI/GUI (--minimized / --widget / --osd)
+│   ├── mod-sense-ctl              # CLI JSON, controles e saída Waybar/COSMIC
 │   └── mod-sense-launch           # Wrapper Steam (%command%)
+├── widgets/
+│   ├── kde/dev.modsense.widget/   # Plasmoid nativo KDE Plasma 6 (QML)
+│   └── gnome/dev.modsense@modsense.dev/ # Extensão GNOME Shell (45+)
 ├── mod_sense/
 │   ├── __init__.py                # Metadados (v1.0.0)
 │   ├── app.py                     # Janela Adw, Auto Game Mode, Tray, Terms
@@ -304,14 +339,17 @@ mod-sense/
 │   │   ├── stutter_profiler.py    # Profiler de quedas GPU/TGP e comparador
 │   │   ├── system_tools.py        # Gerenciador de Processos e Limpeza Temporária
 │   │   ├── gaming_env.py          # Proton-GE 1-clique e diagnóstico gamer
-│   │   ├── gamer_extras.py        # Snapshots de Saves, MangoHud, sysctl, Limpeza Gamer
+│   │   ├── gamer_extras.py        # Snapshots de Saves, MangoHud RTSS, sysctl, Limpeza Gamer
 │   │   ├── preflight.py           # Checklist inicial (IA, ryzenadj/RAPL, permissões, GPU)
+│   │   ├── widget_bridge.py       # Ponte 1 Hz para desktop widgets e instaladores KDE/GNOME
 │   │   ├── ai_assistant.py        # OpenCode CLI + OpenRouter API / OpenAI-compatível
 │   │   └── tray.py                # StatusNotifierItem DBus + XDG Autostart
 │   └── ui/
 │       ├── style.css              # Temas Claro/Escuro Glassmorphism
 │       ├── charts.py              # Gráficos Cairo (Donut, Barras, Curva, Histórico)
 │       ├── dashboard_page.py      # Aba Monitor
+│       ├── desktop_osd.py         # Benchmark OSD flutuante (--osd) estilo RTSS/Afterburner
+│       ├── desktop_widget.py      # Widget Flutuante GTK4/Cairo (--widget)
 │       ├── power_fan_page.py      # Aba Energia & Fans
 │       ├── games_page.py          # Aba Jogos
 │       ├── mods_page.py           # Aba Mods
@@ -328,7 +366,7 @@ mod-sense/
 ├── packaging/                     # Arch PKGBUILD, builder .deb e spec .rpm
 ├── install.sh                     # Instalador multi-distro
 ├── uninstall.sh                   # Desinstalador seguro
-└── tests/                         # Suíte unittest automatizada + CI (.github/workflows/ci.yml)
+└── tests/                         # Suíte unittest automatizada (python3 -m unittest discover -s tests)
 ```
 
 ### Testes Automatizados
@@ -341,7 +379,8 @@ python3 -m unittest discover -s tests -v
 - Chaves API LLM (permissão `0600`): `~/.config/mod-sense/secrets.json`
 - Backups de mods e manifestos: `~/.local/share/mod-sense/backups/` e `manifests/`
 - Snapshots de savegames: `~/.local/share/mod-sense/save_backups/`
-- Logs / Sessões do Profiler: `~/.local/share/mod-sense/logs/`
+- Logs / Sessões do Profiler & Benchmarks CSV: `~/.local/share/mod-sense/logs/` e `benchmarks/`
+- Ponte de telemetria dos widgets: `~/.local/share/mod-sense/widget_state.json`
 
 ---
 
@@ -353,6 +392,10 @@ python3 -m unittest discover -s tests -v
   - Instale o `ryzenadj` (ex.: `paru -S ryzenadj` no Arch/CachyOS — a modal de **Verificação Inicial** detecta e mostra o comando adequado para sua distro) para liberar o controle exato de Watts (`STAPM / Slow / Fast PPT`) no card **Limite de Potência (Watts) & Clock da CPU**. Você também pode escolher **Média suavizada 6s** ou **Priorizar GPU** no seletor **Sensor da Curva**.
 - **O card de execução mostrou `⚠ Usando iGPU` em notebook híbrido:**
   - Isso indica que o jogo está renderizando no vídeo integrado em vez da GPU dedicada NVIDIA. Na aba **Jogos**, garanta que **`Isolar placa de vídeo dedicada`** está ativado e use **`Aplicar Direto na Steam`** (ou inicie pelo botão **`Jogar pelo Mod Sense`**).
+- **O Benchmark OSD (`--osd`) não aparece sobre um jogo em Fullscreen exclusivo no Wayland:**
+  - No Wayland, o compositor oculta janelas flutuantes externas quando o jogo usa *Fullscreen* exclusivo. Use o jogo em **Janela sem Bordas (Borderless)** para exibir o `--osd` do GTK4, ou ative o **MangoHud** no jogo com o preset **`Benchmark RTSS / Afterburner`** (clicando em **`Aplicar no MangoHud In-Game`** no próprio OSD), que injeta diretamente na layer Vulkan/OpenGL sobre tela cheia.
+- **Atualizei o Mod Sense e o widget do KDE Plasma ainda mostra um erro antigo em cache:**
+  - Limpe o cache QML do Plasma e recarregue o shell: `rm -rf ~/.cache/plasmashell/qmlcache/* && systemctl --user restart plasma-plasmashell.service`.
 - **A curva de fans aparece como "somente leitura / requer permissão":**
   - Clique em **`Ativar Controle Sem Senha`** no canto superior direito de **Energia & Fans**. Em notebooks que não usam `linuwu_sense` ou `hwmon PWM` gravável, o controle de rotação permanece gerenciado automaticamente pelo firmware (EC).
 - **Mod com `UE4SS` / `dwmapi.dll` instalado no jogo, mas o Proton não carrega:**

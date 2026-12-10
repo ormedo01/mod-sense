@@ -39,26 +39,27 @@ install_distro_deps() {
   id="${info%%:*}"
   like="${info#*:}"
 
-  # Verifica rapidamente se os módulos Python GTK4/Adwaita/Cairo/psutil já existem
-  if python3 -c "import gi, cairo, psutil; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1'); from gi.repository import Gtk, Adw" 2>/dev/null; then
-    echo "[OK] Dependências Python + GTK4 + Libadwaita + Cairo + psutil já estão instaladas."
+  # Verifica rapidamente se os módulos Python GTK4/Adwaita/Cairo/psutil e gtk4-layer-shell já existem
+  if python3 -c "import gi, cairo, psutil; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1'); gi.require_version('Gtk4LayerShell','1.0'); from gi.repository import Gtk, Adw, Gtk4LayerShell" 2>/dev/null; then
+    echo "[OK] Dependências Python + GTK4 + Libadwaita + Layer Shell + Cairo + psutil já estão instaladas."
     return 0
   fi
 
   echo "[Info] Instalando dependências para distro: $id ($like)..."
   case "$id $like" in
     *arch*|*cachyos*|*manjaro*|*endeavouros*)
-      sudo pacman -S --needed --noconfirm python python-gobject python-cairo python-psutil gtk4 libadwaita lm_sensors pciutils
+      sudo pacman -S --needed --noconfirm python python-gobject python-cairo python-psutil gtk4 libadwaita gtk4-layer-shell lm_sensors pciutils
       ;;
     *debian*|*ubuntu*|*linuxmint*|*pop*)
       sudo apt-get update
       sudo apt-get install -y python3 python3-gi python3-gi-cairo python3-psutil gir1.2-gtk-4.0 gir1.2-adw-1 lm-sensors pciutils
+      sudo apt-get install -y gir1.2-gtk4layershell-1.0 2>/dev/null || true
       ;;
     *fedora*|*nobara*|*rhel*)
-      sudo dnf install -y python3 python3-gobject python3-cairo python3-psutil gtk4 libadwaita lm_sensors pciutils
+      sudo dnf install -y python3 python3-gobject python3-cairo python3-psutil gtk4 libadwaita gtk4-layer-shell lm_sensors pciutils
       ;;
     *opensuse*|*suse*)
-      sudo zypper install -y python3 python3-gobject python3-gobject-cairo python3-psutil gtk4 typelib-1_0-Adw-1 sensors pciutils
+      sudo zypper install -y python3 python3-gobject python3-gobject-cairo python3-psutil gtk4 typelib-1_0-Adw-1 gtk4-layer-shell sensors pciutils || true
       ;;
     *)
       echo "[Aviso] Distro não reconhecida automaticamente ($id). Instale manualmente: python3, PyGObject (GTK4 + Adw1), python-cairo, python-psutil, lm-sensors."

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import os
 import shutil
 import subprocess
@@ -13,6 +15,7 @@ from mod_sense.core.ai_assistant import is_llm_configured
 from mod_sense.core.cpu_power import RAPL_PL1, CpuPowerProfile
 from mod_sense.core.power_fan import PLATFORM_PROFILE_FILE, detect_fan_backend, get_dynamic_boost_state
 from mod_sense.core.telemetry import HardwareInfo
+from mod_sense.core.widget_bridge import is_gnome_extension_installed, is_kde_plasmoid_installed
 
 
 @dataclass
@@ -64,6 +67,42 @@ def detect_distro_family() -> str:
         if "suse" in txt:
             return "opensuse"
     return "linux"
+
+
+def detect_session_type() -> str:
+    """Return 'wayland' or 'x11' for the active graphical session."""
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland":
+        return "wayland"
+    return "x11"
+
+
+def detect_desktop_env() -> str:
+    """Normalize current desktop environment: 'kde' | 'cosmic' | 'gnome' | 'wlroots' | 'other'."""
+    for env_key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
+        val = os.environ.get(env_key, "").lower()
+        if not val:
+            continue
+        if "cosmic" in val:
+            return "cosmic"
+        if "kde" in val or "plasma" in val:
+            return "kde"
+        if "gnome" in val or "ubuntu" in val or "zorin" in val:
+            return "gnome"
+        if any(k in val for k in ("hyprland", "sway", "wlroots", "niri", "river")):
+            return "wlroots"
+    return "other"
+
+
+def has_gtk4_layer_shell() -> bool:
+    """Return True if Gtk4LayerShell typelib or shared library is available on this system."""
+    try:
+        import gi as _gi  # noqa: PLC0415
+
+        _gi.require_version("Gtk4LayerShell", "1.0")
+        return True
+    except Exception:
+        pass
+    return bool(ctypes.util.find_library("gtk4-layer-shell"))
 
 
 def _pkg_cmd(distro: str, arch_pkgs: str, deb_pkgs: str, fed_pkgs: str, suse_pkgs: str) -> str:
@@ -244,7 +283,196 @@ def run_preflight_checks(
                     )
                 )
 
-    # 5. Optional Gaming Tools (GameMode, MangoHud, lm_sensors)
+    # 5. Desktop Environment Overlay & Widget Integration (KDE Plasma, COSMIC, GNOME)
+    de = detect_desktop_env()
+    sess = detect_session_type()
+    layer_ok = has_gtk4_layer_shell()
+    can_pkexec_arch = distro == "arch" and bool(shutil.which("pkexec")) and bool(shutil.which("pacman"))
+    layer_cmd = _pkg_cmd(
+        distro,
+        "gtk4-layer-shell",
+        "gir1.2-gtk4layershell-1.0",
+        "gtk4-layer-shell",
+        "gtk4-layer-shell",
+    )
+
+    if de == "kde":
+        kde_widget_ok = is_kde_plasmoid_installed()
+        if sess == "wayland":
+            if not layer_ok:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen & Desktop (KDE Plasma Wayland)",
+                        status="warn",
+                        summary=(
+                            "Falta 'gtk4-layer-shell' para o Benchmark OSD operar em Layer.OVERLAY acima de jogos em tela cheia exclusiva. "
+                            "Sem ele, o KWin usa apenas Keep-Above."
+                        ),
+                        command=layer_cmd,
+                        action_kind="install_layer_shell" if can_pkexec_arch else "copy_cmd",
+                        action_label="Instalar Overlay" if can_pkexec_arch else "Copiar Comando",
+                    )
+                )
+            elif not kde_widget_ok:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen & Desktop (KDE Plasma Wayland)",
+                        status="info",
+                        summary="Layer.OVERLAY ativo para Benchmark OSD acima de tela cheia. Widget nativo Plasma 6 pronto para instalar.",
+                        action_kind="install_kde_widget",
+                        action_label="Instalar Widget KDE",
+                    )
+                )
+            else:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen & Desktop (KDE Plasma Wayland)",
+                        status="ok",
+                        summary="gtk4-layer-shell (Layer.OVERLAY), KWin e Widget KDE Plasma 6 prontos.",
+                    )
+                )
+        else:
+            if kde_widget_ok:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay & Desktop (KDE Plasma X11)",
+                        status="ok",
+                        summary="Always-On-Top (_NET_WM_STATE_ABOVE) e Widget KDE Plasma 6 prontos.",
+                    )
+                )
+            else:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay & Desktop (KDE Plasma X11)",
+                        status="info",
+                        summary="Always-On-Top X11 ativo para Benchmark OSD. Widget Plasma 6 disponível para instalação rápida.",
+                        action_kind="install_kde_widget",
+                        action_label="Instalar Widget KDE",
+                    )
+                )
+    elif de == "cosmic":
+        if layer_ok:
+            items.append(
+                PreflightItem(
+                    key="desktop_overlay",
+                    title="Overlay Fullscreen & Desktop (COSMIC Wayland)",
+                    status="ok",
+                    summary="gtk4-layer-shell (Layer.OVERLAY) pronto — Benchmark OSD sobrepõe jogos em tela cheia e integra com mod-sense-ctl.",
+                )
+            )
+        else:
+            items.append(
+                PreflightItem(
+                    key="desktop_overlay",
+                    title="Overlay Fullscreen & Desktop (COSMIC Wayland)",
+                    status="warn",
+                    summary=(
+                        "Sessão COSMIC detectada, mas falta 'gtk4-layer-shell' para o Benchmark OSD ficar em Layer.OVERLAY acima de jogos em tela cheia."
+                    ),
+                    command=layer_cmd,
+                    action_kind="install_layer_shell" if can_pkexec_arch else "copy_cmd",
+                    action_label="Instalar Overlay" if can_pkexec_arch else "Copiar Comando",
+                )
+            )
+    elif de == "gnome":
+        gnome_ext_ok = is_gnome_extension_installed()
+        has_mangohud = bool(shutil.which("mangohud"))
+        if sess == "wayland":
+            if has_mangohud and gnome_ext_ok:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen & Desktop (GNOME Wayland)",
+                        status="ok",
+                        summary="MangoHud (overlay in-game acima de tela cheia no Mutter) e Extensão GNOME Shell prontos.",
+                    )
+                )
+            elif not has_mangohud:
+                mh_cmd = _pkg_cmd(distro, "mangohud", "mangohud", "mangohud", "mangohud")
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen & Desktop (GNOME Wayland)",
+                        status="warn",
+                        summary=(
+                            "No GNOME Wayland (Mutter), janelas externas não usam wlr-layer-shell; instale o 'mangohud' para manter FPS/telemetria acima de jogos em tela cheia."
+                        ),
+                        command=mh_cmd,
+                        action_kind="copy_cmd",
+                        action_label="Copiar Comando",
+                    )
+                )
+            else:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen & Desktop (GNOME Wayland)",
+                        status="warn",
+                        summary="MangoHud pronto para tela cheia, mas a Extensão GNOME Shell do Mod Sense ainda não foi instalada no painel.",
+                        action_kind="install_gnome_widget",
+                        action_label="Instalar Extensão GNOME",
+                    )
+                )
+        else:
+            if gnome_ext_ok:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay & Desktop (GNOME X11)",
+                        status="ok",
+                        summary="Always-On-Top (_NET_WM_STATE_ABOVE) e Extensão GNOME Shell prontos.",
+                    )
+                )
+            else:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay & Desktop (GNOME X11)",
+                        status="info",
+                        summary="Always-On-Top X11 ativo para Benchmark OSD. Instale a Extensão GNOME Shell para acesso rápido no painel.",
+                        action_kind="install_gnome_widget",
+                        action_label="Instalar Extensão GNOME",
+                    )
+                )
+    else:
+        if sess == "wayland":
+            if layer_ok:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen (Wayland)",
+                        status="ok",
+                        summary="gtk4-layer-shell (Layer.OVERLAY) pronto para sobrepor jogos em tela cheia.",
+                    )
+                )
+            else:
+                items.append(
+                    PreflightItem(
+                        key="desktop_overlay",
+                        title="Overlay Fullscreen (Wayland)",
+                        status="warn",
+                        summary="Sessão Wayland detectada sem 'gtk4-layer-shell'; instale-o para manter o Benchmark OSD em Layer.OVERLAY acima de tela cheia.",
+                        command=layer_cmd,
+                        action_kind="install_layer_shell" if can_pkexec_arch else "copy_cmd",
+                        action_label="Instalar Overlay" if can_pkexec_arch else "Copiar Comando",
+                    )
+                )
+        else:
+            items.append(
+                PreflightItem(
+                    key="desktop_overlay",
+                    title="Overlay & Desktop (X11)",
+                    status="ok",
+                    summary="Always-On-Top X11 (_NET_WM_STATE_ABOVE) ativo para manter o Benchmark OSD acima das janelas.",
+                )
+            )
+
+    # 6. Optional Gaming Tools (GameMode, MangoHud, lm_sensors)
     missing_pkgs_arch: list[str] = []
     missing_pkgs_deb: list[str] = []
     missing_pkgs_fed: list[str] = []

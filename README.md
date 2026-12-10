@@ -42,7 +42,7 @@
 O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de quem joga no Linux (especialmente em notebooks híbridos e desktops modernos) sem exigir comandos manuais ou perder qualidade visual nos jogos:
 
 - **Tema Claro e Escuro com Efeito Glassmorphism**: alternância instantânea no cabeçalho com persistência de preferência.
-- **Verificação Inicial Guiada (Sistema & IA)**: ao iniciar, valida automaticamente se há IA configurada (OpenCode/OpenRouter/API local), suporte de controle de Watts da CPU (`ryzenadj` em AMD Ryzen Mobile ou Intel RAPL nativo), permissões sem senha, `nvidia-powerd`, `gamemode` e `mangohud`, exibindo banner/modal com comandos por distro e botão **"Perguntar à IA"**.
+- **Verificação Inicial Guiada (Sistema, Desktop & IA)**: ao iniciar, valida automaticamente se há IA configurada (OpenCode/OpenRouter/API local), suporte de controle de Watts da CPU (`ryzenadj` em AMD Ryzen Mobile ou Intel RAPL nativo), permissões sem senha, `nvidia-powerd`, requisitos de **Overlay Fullscreen & Widgets para KDE Plasma, COSMIC e GNOME** (`gtk4-layer-shell`, `mangohud`, Plasmoid/Extensão GNOME), `gamemode` e `lm_sensors`, exibindo banner/modal com instalação rápida e botão **"Validar com a IA"**.
 - **Zero Downgrade Visual**: todos os pacotes e ajustes integrados de otimização (DXVK, async streaming, UE4SS/nostutter) preservam 100% da resolução, texturas, nitidez e sombras do jogo.
 - **Segurança Térmica Obrigatória**: as curvas de ventoinha possuem travas mínimas de velocidade e **Fail-Safe automático (`0,0` Auto EC)** caso CPU ou GPU atinjam o teto térmico.
 - **Suporte Adaptativo de Hardware**:
@@ -94,6 +94,8 @@ O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de qu
 - **Limite de Potência (Watts) & Clock da CPU (3 Backends Automáticos)**:
   - Detecta automaticamente a classe da CPU (`U/P`, `H/HS`, `HX`, `Desktop`) para definir faixas seguras em Watts e oferece presets rápidos (**Silencioso**, **Gamer Equilibrado**, **Máximo**) por modo de energia.
   - Suporta **Intel RAPL** nativo (`PL1/PL2` via `/sys/class/powercap`), **AMD Ryzen Mobile** via `ryzenadj` (`STAPM/Fast/Slow` + teto térmico SMU com reaplicação periódica) e controle universal nativo via kernel (`Teto de Clock MHz`, `Turbo Boost` e `EPP`).
+
+![Limite de Potência (Watts) e Clock da CPU](assets/prints/limite-potencia-cpu.png)
 - **Curva Segura de Ventoinhas com Piso Travado & Histerese**:
   - Editor visual em Cairo com 4 faixas térmicas editáveis por modo:
     - `< 60 °C` (Ocioso): mínimo `0%` (Auto EC)
@@ -104,6 +106,8 @@ O **Mod Sense** foi projetado para resolver na raiz os principais gargalos de qu
   - **Fail-Safe Instantâneo**: acima do limite configurado (até `92 °C CPU / 86 °C GPU`), devolve imediatamente para **`0,0` (Auto EC)** sem atraso de histerese.
 
 ![Saúde da Bateria, Automação, Bandeja e Autostart](assets/prints/energia%20e%20fans%202.png)
+
+![Mais Opções de Energia, Saúde da Bateria, Autostart e Botões de Widgets/OSD](assets/prints/mais-opcoes-energia.png)
 
 - **Automação Inteligente, Gaming Focus & Backup**:
   - **Auto Game Mode**: aplica o modo de energia, TDP exclusivo do jogo e curva de fans configurados para o jogo aberto (mesmo iniciado diretamente pela Steam/Heroic/Lutris) e restaura **Balanceado** ao fechar.
@@ -193,7 +197,7 @@ O **Mod Sense** estende a telemetria e os controles exclusivos do sistema para a
 
 | Widget Nativo KDE Plasma 6 (`dev.modsense.widget`) | Widget Flutuante GTK4/Cairo (`mod-sense --widget`) | Benchmark OSD em Tempo Real (`mod-sense --osd`) |
 | :---: | :---: | :---: |
-| ![Widget Nativo KDE Plasma 6](assets/prints/widget-kde.png) | ![Widget Flutuante GTK4/Cairo](assets/prints/widget-flutuante.png) | ![Benchmark OSD em Tempo Real](assets/prints/benchmark-osd.png) |
+| ![Widget Nativo KDE Plasma 6](assets/prints/widget-kde.png) | ![Widget Flutuante GTK4/Cairo](assets/prints/widget-flutuante.png) | ![Benchmark OSD em Tempo Real com FPS](assets/prints/benchmark.png) |
 
 - **Plasmoid Nativo KDE Plasma 6 (`dev.modsense.widget`)**:
   - Widget QML translúcido instalável automaticamente pelo `./install.sh` (ou em 1 clique na aba **Energia & Fans**) para fixar na **Área de Trabalho** ou no **Painel**.
@@ -203,8 +207,10 @@ O **Mod Sense** estende a telemetria e os controles exclusivos do sistema para a
 - **Extensão GNOME Shell (`dev.modsense@modsense.dev`)**:
   - Indicador no painel superior do GNOME (45–48) com popup glassmorphism completo, troca rápida de modo e atalhos para alternar fans ou abrir `--widget`. Instale com `mod-sense-ctl install-gnome` ou pelo botão **`Instalar GNOME`** em **Energia & Fans**.
 - **Benchmark OSD em Tempo Real (`mod-sense --osd`) & Preset MangoHud `Benchmark RTSS / Afterburner`**:
-  - Mini janela estilizada estilo MSI Afterburner / RivaTuner com **`GPU` (°C / % / MHz / W)**, **`MEM` (VRAM MB / MemClock MHz / %)**, **`CPU` (°C / % / MHz / W)**, **`RAM` (MB / % / Fans RPM)**, jogo ativo e resumo de sessão **`BENCH` (Min / Méd / Máx)** com reset (`↺`).
-  - No menu **`⚙`** do próprio OSD (e na aba **Processos → Proton-GE & Saúde Gamer**), você ajusta em tempo real o **Tamanho da Fonte (`10–28 px`)** e a **Densidade do Fundo Glass (`0%–95%`)**, podendo clicar em **`Aplicar no MangoHud In-Game`** para levar exatamente o mesmo layout/fonte/transparência para dentro de jogos em tela cheia exclusiva (`MANGOHUD=1`, gravação CSV com `F2`).
+  - Mini janela estilizada estilo MSI Afterburner / RivaTuner com **`GPU` (°C / % / MHz / W)**, **`MEM` (VRAM MB / MemClock MHz / %)**, **`CPU` (°C / % / MHz / W)**, **`RAM` (MB / % / Fans RPM)**, **`FPS` em tempo real (`Atual`, `Média` e `-1% Low`)**, jogo ativo e resumo de sessão **`BENCH` (FPS / Min / Méd / Máx)** com reset (`↺`).
+  - **Sobreposição acima de jogos em Tela Cheia (`Always-On-Top` / `Layer.OVERLAY`)**: usa `gtk4-layer-shell` (`Layer.OVERLAY`) no Wayland (KDE Plasma 6, COSMIC, Hyprland, Sway) com arraste livre e posição salva, além de fallback automático para **KWin Scripting (`keepAbove`)** e **X11 (`_NET_WM_STATE_ABOVE`)**.
+  - A captura de **`FPS` (`Atual` / `Méd` / `-1% Low`)** também alimenta automaticamente o Plasmoid KDE, o Widget Flutuante (`--widget`) e a Extensão GNOME via leitura em tempo real dos logs CSV do MangoHud (`autostart_log=1`, `log_interval=250` em `~/.local/share/mod-sense/benchmarks/`), funcionando inclusive em **segundo plano** (sem exibir o HUD do MangoHud) quando o jogo é iniciado pelo `mod-sense-launch`.
+  - No menu **`⚙`** do próprio OSD (e na aba **Processos → Proton-GE & Saúde Gamer**), você ajusta em tempo real o **Tamanho da Fonte (`10–28 px`)**, a **Densidade do Fundo Glass (`0%–95%`)** e a captura oculta de FPS, podendo clicar em **`Aplicar no MangoHud In-Game`** para levar exatamente o mesmo layout/fonte/transparência/métricas (`avg,0.01`) para dentro de jogos em tela cheia exclusiva (`MANGOHUD=1`).
 - **CLI & Integração Waybar / COSMIC (`mod-sense-ctl`)**:
   - Suporta `status`, `waybar` (JSON formatado com tooltip), `set-mode <eco|balanced|performance>`, `toggle-fans`, `open-app`, `toggle-widget`, `toggle-osd`, `install-kde` e `install-gnome`.
 

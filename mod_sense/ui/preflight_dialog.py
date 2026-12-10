@@ -65,7 +65,7 @@ class PreflightDialog(Adw.Window):
         t_lbl = Gtk.Label(label="Verificação Inicial do Sistema & IA", xalign=0)
         t_lbl.add_css_class("ms-title")
         s_lbl = Gtk.Label(
-            label="Valida se a IA e os drivers/ferramentas para sua CPU (AMD Ryzen / Intel), GPU e fans estão prontos.",
+            label="Valida se IA, controles de CPU (AMD/Intel), permissões, Overlay em Tela Cheia e integração Desktop (KDE, COSMIC, GNOME) estão prontos.",
             xalign=0,
         )
         s_lbl.add_css_class("ms-muted")

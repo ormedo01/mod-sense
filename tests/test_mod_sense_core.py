@@ -32,6 +32,8 @@ from mod_sense.core.gamer_extras import (  # noqa: E402
     MANGOHUD_PRESETS,
     InhibitController,
     prioritize_game_pid,
+    prune_benchmark_logs,
+    read_live_fps_metrics,
     render_mangohud_config,
 )
 from mod_sense.core.power_fan import (  # noqa: E402
@@ -55,6 +57,8 @@ class TestConfigAndProfiles(unittest.TestCase):
         self.assertIn(DEFAULT_CONFIG["fan_sensor_mode"], ("smoothed", "max", "gpu_priority"))
         self.assertTrue(DEFAULT_CONFIG["inhibit_suspend_in_game"])
         self.assertTrue(DEFAULT_CONFIG["prioritize_game_process"])
+        self.assertTrue(DEFAULT_CONFIG["osd_always_on_top"])
+        self.assertIn("osd_pos_x", DEFAULT_CONFIG)
         self.assertIn("cpu_power", DEFAULT_CONFIG)
 
     def test_clamp_fan_curve_safety_floors(self) -> None:
@@ -249,6 +253,66 @@ class TestCpuPowerAndPreflight(unittest.TestCase):
         self.assertFalse(rep.ai_configured)
         self.assertGreaterEqual(rep.warn_count, 1)
 
+    def test_preflight_validates_kde_cosmic_gnome_desktops(self) -> None:
+        prof = CpuPowerProfile(model_name="AMD Ryzen 7", vendor="amd", watt_backend="ryzenadj")
+        hw = HardwareInfo(cpu_model="AMD Ryzen 7", gpu_name="NVIDIA RTX 4050", ram_total_gb=16.0)
+        cfg = copy.deepcopy(DEFAULT_CONFIG)
+
+        def fake_which(cmd: str) -> str | None:
+            return f"/usr/bin/{cmd}" if cmd in {"ryzenadj", "mangohud", "gamemoderun", "sensors"} else None
+
+        # KDE Wayland without gtk4-layer-shell -> warns with KDE item
+        with patch.dict(
+            "os.environ",
+            {"XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1"},
+            clear=False,
+        ), patch("mod_sense.core.preflight.has_gtk4_layer_shell", return_value=False), patch(
+            "shutil.which", side_effect=fake_which
+        ):
+            rep_kde = run_preflight_checks(cfg, {}, prof, hw)
+        kde_item = next(it for it in rep_kde.items if it.key == "desktop_overlay")
+        self.assertEqual(kde_item.status, "warn")
+        self.assertIn("KDE Plasma", kde_item.title)
+
+        # COSMIC Wayland with gtk4-layer-shell -> OK
+        with patch.dict(
+            "os.environ",
+            {"XDG_CURRENT_DESKTOP": "COSMIC", "XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1"},
+            clear=False,
+        ), patch("mod_sense.core.preflight.has_gtk4_layer_shell", return_value=True), patch(
+            "shutil.which", side_effect=fake_which
+        ):
+            rep_cos = run_preflight_checks(cfg, {}, prof, hw)
+        cos_item = next(it for it in rep_cos.items if it.key == "desktop_overlay")
+        self.assertEqual(cos_item.status, "ok")
+        self.assertIn("COSMIC", cos_item.title)
+
+        # GNOME Wayland with mangohud + extension installed -> OK
+        with patch.dict(
+            "os.environ",
+            {"XDG_CURRENT_DESKTOP": "GNOME", "XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1"},
+            clear=False,
+        ), patch("mod_sense.core.preflight.is_gnome_extension_installed", return_value=True), patch(
+            "shutil.which", side_effect=fake_which
+        ):
+            rep_gnome = run_preflight_checks(cfg, {}, prof, hw)
+        gn_item = next(it for it in rep_gnome.items if it.key == "desktop_overlay")
+        self.assertEqual(gn_item.status, "ok")
+        self.assertIn("GNOME", gn_item.title)
+
+        # GNOME X11 without extension -> optional info with install_gnome_widget action
+        with patch.dict(
+            "os.environ",
+            {"XDG_CURRENT_DESKTOP": "GNOME", "XDG_SESSION_TYPE": "x11", "WAYLAND_DISPLAY": ""},
+            clear=False,
+        ), patch("mod_sense.core.preflight.is_gnome_extension_installed", return_value=False), patch(
+            "shutil.which", side_effect=fake_which
+        ):
+            rep_gx = run_preflight_checks(cfg, {}, prof, hw)
+        gx_item = next(it for it in rep_gx.items if it.key == "desktop_overlay")
+        self.assertEqual(gx_item.status, "info")
+        self.assertEqual(gx_item.action_kind, "install_gnome_widget")
+
 
 class TestGamerExtrasAndSystemTools(unittest.TestCase):
     def test_inhibit_controller_handles_missing_binary_and_release(self) -> None:
@@ -355,13 +419,28 @@ class TestWidgetBridge(unittest.TestCase):
             with patch.object(widget_bridge, "WIDGET_STATE_FILE", state_f), patch.object(
                 widget_bridge, "WIDGET_CMD_FILE", cmd_f
             ):
-                payload = widget_bridge.publish_widget_state(sample, hw, cfg, cpu_cfg=cpu_cfg)
+                payload = widget_bridge.publish_widget_state(
+                    sample,
+                    hw,
+                    cfg,
+                    cpu_cfg=cpu_cfg,
+                )
                 self.assertEqual(payload["power_mode"], "performance")
                 self.assertEqual(payload["cpu"]["tdp_limit_w"], 40)
                 self.assertEqual(payload["active_game"]["name"], "HumanitZ")
                 cached = widget_bridge.read_widget_state(max_age_s=5.0)
                 self.assertIsNotNone(cached)
                 self.assertEqual(cached["gpu"]["power_w"], 64.0)
+
+                payload_with_fps = widget_bridge.build_widget_payload(
+                    sample,
+                    hw,
+                    cfg,
+                    cpu_cfg=cpu_cfg,
+                    fps_metrics={"cur": 88.0, "avg": 82.4, "low1": 54.0, "samples": 120},
+                )
+                self.assertEqual(payload_with_fps["fps"]["cur"], 88.0)
+                self.assertEqual(payload_with_fps["fps"]["low1"], 54.0)
 
                 widget_bridge.write_widget_command("set_mode", "balanced")
                 popped = widget_bridge.pop_widget_command()
@@ -378,6 +457,54 @@ class TestWidgetBridge(unittest.TestCase):
         self.assertIn("gpu_color=57e389", rendered)
         self.assertIn("cpu_color=4ea8ff", rendered)
         self.assertIn("text_color=ff8c24", rendered)
+        self.assertIn("autostart_log=1", rendered)
+        self.assertIn("benchmark_percentiles=97,AVG,1,0.1", rendered)
+
+    def test_read_live_fps_metrics_and_prune(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bdir = Path(td)
+            # Summary files must be ignored
+            (bdir / "game_2026-12-10_summary.csv").write_text("0.1% Min FPS,1% Min FPS\n10,20\n", encoding="utf-8")
+
+            # Build 100 FPS samples (lowest sample = 40.0 -> 1% low = 40.0)
+            rows = [
+                "os,cpu,gpu,ram,kernel,driver,cpuscheduler",
+                "Linux,Ryzen,RTX,24GB,6.12,nvidia,eevdf",
+                "fps,frametime,cpu_load",
+                "40.0,25.0,20",
+            ]
+            for i in range(98):
+                rows.append("100.0,10.0,30")
+            rows.append("88.0,11.3,31")
+            csv_file = bdir / "game_2026-12-10_18-00-00.csv"
+            csv_file.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+            fps = read_live_fps_metrics(benchmarks_dir=bdir, max_age_s=10.0)
+            self.assertIsNotNone(fps)
+            self.assertEqual(fps["cur"], 88.0)
+            self.assertAlmostEqual(fps["avg"], (40.0 + 98 * 100.0 + 88.0) / 100.0, places=1)
+            self.assertEqual(fps["low1"], 40.0)
+            self.assertEqual(fps["samples"], 100)
+
+            # Prune keeps only newest N files
+            for idx in range(5):
+                (bdir / f"old_{idx}.csv").write_text("fps,frametime\n60,16.6\n", encoding="utf-8")
+            removed = prune_benchmark_logs(benchmarks_dir=bdir, keep=3)
+            self.assertEqual(removed, 4)
+            self.assertEqual(len(list(bdir.glob("*.csv"))), 3)
+
+    def test_apply_kwin_keep_above_mocked(self) -> None:
+        from mod_sense.ui.desktop_osd import apply_kwin_keep_above  # noqa: PLC0415
+
+        ok_res = MagicMock(returncode=0, stdout="0\n", stderr="")
+        with patch("shutil.which", return_value="/usr/bin/qdbus6"), patch(
+            "subprocess.run", return_value=ok_res
+        ) as mock_run:
+            self.assertTrue(apply_kwin_keep_above("Mod Sense Benchmark OSD", True))
+            self.assertGreaterEqual(mock_run.call_count, 3)
+
+        with patch("shutil.which", return_value=None):
+            self.assertFalse(apply_kwin_keep_above("Mod Sense Benchmark OSD", True))
 
 
 if __name__ == "__main__":

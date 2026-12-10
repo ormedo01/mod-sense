@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -32,7 +33,12 @@ from mod_sense.core.steam_library import scan_all_games
 from mod_sense.core.stutter_profiler import ProfilerReport, StutterProfiler
 from mod_sense.core.telemetry import TelemetryMonitor, TelemetrySample
 from mod_sense.core.tray import SystemTrayIcon, is_autostart_enabled, set_autostart_enabled
-from mod_sense.core.widget_bridge import pop_widget_command, publish_widget_state
+from mod_sense.core.widget_bridge import (
+    install_gnome_extension,
+    install_kde_plasmoid,
+    pop_widget_command,
+    publish_widget_state,
+)
 from mod_sense.ui.ai_page import AIPage
 from mod_sense.ui.dashboard_page import DashboardPage
 from mod_sense.ui.games_page import GamesPage
@@ -470,6 +476,28 @@ class ModSenseWindow(Adw.ApplicationWindow):
             ok, msg = recover_dynamic_boost(allow_pkexec=True)
             self.show_toast(msg)
             self.power_fan_page.refresh_status()
+            dlg.reload()
+            return
+        if item.action_kind == "install_layer_shell":
+            res = subprocess.run(
+                ["pkexec", "pacman", "-S", "--needed", "--noconfirm", "gtk4-layer-shell"],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode == 0:
+                self.show_toast("'gtk4-layer-shell' instalado! O Benchmark OSD agora abre em Layer.OVERLAY acima de tela cheia.")
+            else:
+                self.show_toast("Instalação cancelada ou falhou. Rode: sudo pacman -S gtk4-layer-shell")
+            dlg.reload()
+            return
+        if item.action_kind == "install_kde_widget":
+            _ok, msg = install_kde_plasmoid()
+            self.show_toast(msg)
+            dlg.reload()
+            return
+        if item.action_kind == "install_gnome_widget":
+            _ok, msg = install_gnome_extension()
+            self.show_toast(msg)
             dlg.reload()
             return
         if item.action_kind == "copy_cmd":

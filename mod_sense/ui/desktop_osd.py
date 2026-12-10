@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
+import json
+import os
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 import gi
@@ -13,11 +21,166 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
+try:
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gtk4LayerShell  # type: ignore # noqa: E402
+except Exception:
+    Gtk4LayerShell = None  # type: ignore
+
+try:
+    gi.require_version("GdkX11", "4.0")
+    from gi.repository import GdkX11  # type: ignore # noqa: E402
+except Exception:
+    GdkX11 = None  # type: ignore
+
 from mod_sense.config import load_config, save_config  # noqa: E402
 from mod_sense.core.gamer_extras import apply_mangohud_preset  # noqa: E402
+from mod_sense.core.preflight import detect_desktop_env, detect_distro_family  # noqa: E402
 from mod_sense.core.steam_library import scan_all_games  # noqa: E402
 from mod_sense.core.telemetry import TelemetryMonitor  # noqa: E402
 from mod_sense.core.widget_bridge import build_widget_payload, read_widget_state  # noqa: E402
+
+
+def is_wayland_session() -> bool:
+    return bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+
+
+def is_layer_shell_available() -> bool:
+    if Gtk4LayerShell is None:
+        return False
+    try:
+        return bool(Gtk4LayerShell.is_supported())
+    except Exception:
+        return False
+
+
+def apply_kwin_keep_above(title: str = "Mod Sense Benchmark OSD", above: bool = True) -> bool:
+    """Ask KWin via D-Bus Scripting to keep the Benchmark OSD above other windows across desktops."""
+    qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+    if not qdbus:
+        return False
+    val_js = "true" if above else "false"
+    title_js = json.dumps(title)
+    script_src = (
+        f"for (const w of workspace.windowList()) {{\n"
+        f"  if (w && w.caption === {title_js}) {{\n"
+        f"    w.keepAbove = {val_js};\n"
+        f"    w.onAllDesktops = {val_js};\n"
+        f"    w.skipTaskbar = {val_js};\n"
+        f"    w.skipPager = {val_js};\n"
+        f"    w.skipSwitcher = {val_js};\n"
+        f"  }}\n"
+        f"}}\n"
+    )
+    script_name = "modsense_osd_above"
+    tmp_path: Optional[Path] = None
+    try:
+        subprocess.run(
+            [qdbus, "org.kde.KWin", "/Scripting", "unloadScript", script_name],
+            capture_output=True,
+            timeout=1.5,
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(script_src)
+            tmp_path = Path(tf.name)
+        res = subprocess.run(
+            [qdbus, "org.kde.KWin", "/Scripting", "loadScript", str(tmp_path), script_name],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if res.returncode != 0:
+            return False
+        subprocess.run([qdbus, "org.kde.KWin", "/Scripting", "start"], capture_output=True, timeout=1.5)
+        subprocess.run(
+            [qdbus, "org.kde.KWin", "/Scripting", "unloadScript", script_name],
+            capture_output=True,
+            timeout=1.5,
+        )
+        return True
+    except Exception:
+        return False
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def apply_x11_window_above(surface: Any, above: bool = True) -> bool:
+    """Send _NET_WM_STATE_ABOVE + STICKY EWMH ClientMessage on X11/XWayland surfaces."""
+    if GdkX11 is None or surface is None:
+        return False
+    try:
+        if not isinstance(surface, GdkX11.X11Surface):
+            return False
+        xid = int(surface.get_xid())
+    except Exception:
+        return False
+    if not xid:
+        return False
+
+    lib_name = ctypes.util.find_library("X11") or "libX11.so.6"
+    try:
+        x11 = ctypes.CDLL(lib_name)
+    except OSError:
+        return False
+
+    class _XClientMessageData(ctypes.Union):
+        _fields_ = [("l", ctypes.c_long * 5)]
+
+    class _XClientMessageEvent(ctypes.Structure):
+        _fields_ = [
+            ("type", ctypes.c_int),
+            ("serial", ctypes.c_ulong),
+            ("send_event", ctypes.c_int),
+            ("display", ctypes.c_void_p),
+            ("window", ctypes.c_ulong),
+            ("message_type", ctypes.c_ulong),
+            ("format", ctypes.c_int),
+            ("data", _XClientMessageData),
+        ]
+
+    try:
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            return False
+        try:
+            root = x11.XDefaultRootWindow(dpy)
+            wm_state = x11.XInternAtom(dpy, b"_NET_WM_STATE", 0)
+            atom_above = x11.XInternAtom(dpy, b"_NET_WM_STATE_ABOVE", 0)
+            atom_sticky = x11.XInternAtom(dpy, b"_NET_WM_STATE_STICKY", 0)
+            atom_skip_tb = x11.XInternAtom(dpy, b"_NET_WM_STATE_SKIP_TASKBAR", 0)
+
+            action = 1 if above else 0  # _NET_WM_STATE_ADD / _NET_WM_STATE_REMOVE
+            mask = (1 << 20) | (1 << 19)  # SubstructureRedirectMask | SubstructureNotifyMask
+            for a1, a2 in ((atom_above, atom_sticky), (atom_skip_tb, 0)):
+                ev = _XClientMessageEvent()
+                ev.type = 33  # ClientMessage
+                ev.send_event = 1
+                ev.display = dpy
+                ev.window = xid
+                ev.message_type = wm_state
+                ev.format = 32
+                ev.data.l[0] = action
+                ev.data.l[1] = a1
+                ev.data.l[2] = a2
+                ev.data.l[3] = 1
+                ev.data.l[4] = 0
+                x11.XSendEvent(dpy, root, 0, mask, ctypes.byref(ev))
+            x11.XFlush(dpy)
+            return True
+        finally:
+            x11.XCloseDisplay(dpy)
+    except Exception:
+        return False
 
 
 def build_osd_css(font_size: int, glass_opacity_pct: int) -> str:
@@ -103,9 +266,10 @@ class _BenchAccumulator:
     """Tracks lightweight rolling Min / Avg / Max benchmark stats for a running session."""
 
     def __init__(self) -> None:
+        self._fps_manual_reset = False
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, manual: bool = False) -> None:
         self.samples = 0
         self.started_ts = time.time()
         self.cpu_w: list[float] = []
@@ -113,11 +277,17 @@ class _BenchAccumulator:
         self.gpu_p: list[float] = []
         self.gpu_w: list[float] = []
         self.gpu_t: list[float] = []
+        self.fps_vals: list[float] = []
+        self.fps_cur: Optional[float] = None
+        self.fps_avg: Optional[float] = None
+        self.fps_low1: Optional[float] = None
+        self._fps_manual_reset = bool(manual)
 
     def push(self, data: dict[str, Any]) -> None:
         self.samples += 1
         cpu = data.get("cpu", {})
         gpu = data.get("gpu", {})
+        fps = data.get("fps") or {}
         if cpu.get("power_w") is not None:
             self.cpu_w.append(float(cpu["power_w"]))
         if cpu.get("temp_c") is not None:
@@ -128,11 +298,25 @@ class _BenchAccumulator:
             self.gpu_w.append(float(gpu["power_w"]))
         if gpu.get("temp_c") is not None:
             self.gpu_t.append(float(gpu["temp_c"]))
+        if isinstance(fps, dict) and fps.get("cur") is not None:
+            cur = float(fps["cur"])
+            self.fps_cur = cur
+            self.fps_vals.append(cur)
+            if self._fps_manual_reset and self.fps_vals:
+                self.fps_avg = sum(self.fps_vals) / len(self.fps_vals)
+                s = sorted(self.fps_vals)
+                k = max(1, len(s) // 100)
+                self.fps_low1 = sum(s[:k]) / k
+            else:
+                self.fps_avg = float(fps["avg"]) if fps.get("avg") is not None else cur
+                self.fps_low1 = float(fps["low1"]) if fps.get("low1") is not None else cur
 
     def summary_text(self) -> str:
         elapsed = int(time.time() - self.started_ts)
         mm, ss = divmod(elapsed, 60)
         parts = [f"BENCH {mm:02d}:{ss:02d}"]
+        if self.fps_cur is not None and self.fps_avg is not None and self.fps_low1 is not None:
+            parts.append(f"FPS {self.fps_cur:.0f} (Méd {self.fps_avg:.0f} / -1% {self.fps_low1:.0f})")
         if self.gpu_p:
             avg_gp = sum(self.gpu_p) / len(self.gpu_p)
             parts.append(f"GPU {min(self.gpu_p):.0f}/{avg_gp:.0f}/{max(self.gpu_p):.0f}%")
@@ -169,15 +353,50 @@ class DesktopOsdWindow(Gtk.ApplicationWindow):
         self._suppress = False
         self._bench = _BenchAccumulator()
         self._last_game_id: Optional[str] = None
+        self._using_layer_shell = False
+        self._osd_x = max(0, int(self.cfg.get("osd_pos_x", 18) or 18))
+        self._osd_y = max(0, int(self.cfg.get("osd_pos_y", 18) or 18))
+        self._drag_start_x = self._osd_x
+        self._drag_start_y = self._osd_y
+        self._drag_applied_dx = 0
+        self._drag_applied_dy = 0
 
-        handle = Gtk.WindowHandle()
+        always_on_top = bool(self.cfg.get("osd_always_on_top", True))
+        if is_layer_shell_available():
+            try:
+                Gtk4LayerShell.init_for_window(self)
+                Gtk4LayerShell.set_namespace(self, "mod-sense-osd")
+                Gtk4LayerShell.set_layer(
+                    self,
+                    Gtk4LayerShell.Layer.OVERLAY if always_on_top else Gtk4LayerShell.Layer.TOP,
+                )
+                Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.NONE)
+                Gtk4LayerShell.set_anchor(self, Gtk4LayerShell.Edge.TOP, True)
+                Gtk4LayerShell.set_anchor(self, Gtk4LayerShell.Edge.LEFT, True)
+                Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.LEFT, self._osd_x)
+                Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, self._osd_y)
+                self._using_layer_shell = True
+            except Exception:
+                self._using_layer_shell = False
+
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         outer.set_margin_top(8)
         outer.set_margin_bottom(8)
         outer.set_margin_start(11)
         outer.set_margin_end(11)
-        handle.set_child(outer)
-        self.set_child(handle)
+
+        if self._using_layer_shell:
+            drag = Gtk.GestureDrag()
+            drag.connect("drag-begin", self._on_layer_drag_begin)
+            drag.connect("drag-update", self._on_layer_drag_update)
+            drag.connect("drag-end", self._on_layer_drag_end)
+            outer.add_controller(drag)
+            self.set_child(outer)
+        else:
+            handle = Gtk.WindowHandle()
+            handle.set_child(outer)
+            self.set_child(handle)
+            self.connect("map", self._on_window_mapped)
 
         # Top row + controls (right-aligned mini toolbar beside grid)
         top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -265,12 +484,28 @@ class DesktopOsdWindow(Gtk.ApplicationWindow):
         self.fan_rpm_u.set_text("RPM")
         self.grid.attach(b, 3, 3, 2, 1)
 
-        # Row 4: MODE / GAME | Status / Mode
-        self.api_lbl = mk_lbl("MODS", "osd-lbl-api")
-        self.grid.attach(self.api_lbl, 0, 4, 1, 1)
-        b, self.mode_v, self.mode_u = mk_val_unit("osd-val-fps")
+        # Row 4: FPS | Atual | Média | -1% Low
+        self.fps_lbl = mk_lbl("FPS", "osd-lbl-api")
+        self.grid.attach(self.fps_lbl, 0, 4, 1, 1)
+
+        b, self.fps_cur_v, self.fps_cur_u = mk_val_unit("osd-val-fps")
+        self.fps_cur_u.set_text("FPS")
+        self.grid.attach(b, 1, 4, 1, 1)
+
+        b, self.fps_avg_v, self.fps_avg_u = mk_val_unit("osd-val-fps")
+        self.fps_avg_u.set_text("Méd")
+        self.grid.attach(b, 2, 4, 1, 1)
+
+        b, self.fps_low_v, self.fps_low_u = mk_val_unit("osd-val-fps")
+        self.fps_low_u.set_text("-1% Low")
+        self.grid.attach(b, 3, 4, 2, 1)
+
+        # Row 5: MODE / GAME | Status / Mode
+        self.api_lbl = mk_lbl("MODO", "osd-lbl-api")
+        self.grid.attach(self.api_lbl, 0, 5, 1, 1)
+        b, self.mode_v, self.mode_u = mk_val_unit("osd-val")
         self.mode_u.set_text("")
-        self.grid.attach(b, 1, 4, 4, 1)
+        self.grid.attach(b, 1, 5, 4, 1)
 
         # Mini controls column (Settings Gear, Reset, Close)
         ctrl_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -370,6 +605,36 @@ class DesktopOsdWindow(Gtk.ApplicationWindow):
         sum_row.append(self.bench_sw)
         box.append(sum_row)
 
+        # Background FPS capture switch (invisible MangoHud CSV logging when launched via mod-sense-launch)
+        fps_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        fps_lbl = Gtk.Label(label="Capturar FPS (Atual/Méd/-1%)", xalign=0, hexpand=True)
+        fps_lbl.set_tooltip_text("Coleta FPS em segundo plano no mod-sense-launch para exibir no OSD sem precisar ativar o HUD do MangoHud")
+        self.fps_collect_sw = Gtk.Switch()
+        self.fps_collect_sw.set_active(bool(self.cfg.get("osd_collect_fps_hidden", True)))
+        self.fps_collect_sw.connect("notify::active", self._on_collect_fps_toggled)
+        fps_row.append(fps_lbl)
+        fps_row.append(self.fps_collect_sw)
+        box.append(fps_row)
+
+        # Always on top / Overlay Fullscreen switch
+        top_sw_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top_sw_lbl = Gtk.Label(label="Sempre acima de tudo (Overlay)", xalign=0, hexpand=True)
+        self.always_top_sw = Gtk.Switch()
+        self.always_top_sw.set_active(bool(self.cfg.get("osd_always_on_top", True)))
+        self.always_top_sw.connect("notify::active", self._on_always_top_toggled)
+        top_sw_row.append(top_sw_lbl)
+        top_sw_row.append(self.always_top_sw)
+        box.append(top_sw_row)
+
+        self.overlay_status_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        self.overlay_status_lbl.add_css_class("dim-label")
+        box.append(self.overlay_status_lbl)
+
+        self.install_layer_btn = Gtk.Button(label="Ativar Overlay sobre Tela Cheia")
+        self.install_layer_btn.connect("clicked", self._on_install_layer_shell)
+        box.append(self.install_layer_btn)
+        self._refresh_overlay_status()
+
         # Sync to MangoHud In-Game RTSS preset button
         sync_btn = Gtk.Button(label="Aplicar no MangoHud In-Game")
         sync_btn.add_css_class("suggested-action")
@@ -406,6 +671,148 @@ class DesktopOsdWindow(Gtk.ApplicationWindow):
         self.bench_lbl.set_visible(show)
         save_config(self.cfg)
 
+    def _on_collect_fps_toggled(self, sw: Gtk.Switch, _pspec: Any) -> None:
+        self.cfg["osd_collect_fps_hidden"] = sw.get_active()
+        save_config(self.cfg)
+
+    def _on_layer_drag_begin(self, _gesture: Gtk.GestureDrag, _sx: float, _sy: float) -> None:
+        self._drag_start_x = self._osd_x
+        self._drag_start_y = self._osd_y
+        self._drag_applied_dx = 0
+        self._drag_applied_dy = 0
+
+    def _on_layer_drag_update(self, _gesture: Gtk.GestureDrag, ox: float, oy: float) -> None:
+        if not self._using_layer_shell or Gtk4LayerShell is None:
+            return
+        nx = max(0, self._drag_start_x + int(round(ox)) + self._drag_applied_dx)
+        ny = max(0, self._drag_start_y + int(round(oy)) + self._drag_applied_dy)
+        self._drag_applied_dx = nx - self._drag_start_x
+        self._drag_applied_dy = ny - self._drag_start_y
+        self._osd_x = nx
+        self._osd_y = ny
+        Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.LEFT, nx)
+        Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, ny)
+
+    def _on_layer_drag_end(self, _gesture: Gtk.GestureDrag, _ox: float, _oy: float) -> None:
+        self.cfg["osd_pos_x"] = self._osd_x
+        self.cfg["osd_pos_y"] = self._osd_y
+        save_config(self.cfg)
+
+    def _apply_always_on_top_state(self, above: bool) -> None:
+        if self._using_layer_shell and Gtk4LayerShell is not None:
+            Gtk4LayerShell.set_layer(
+                self,
+                Gtk4LayerShell.Layer.OVERLAY if above else Gtk4LayerShell.Layer.TOP,
+            )
+            return
+
+        surface = self.get_surface()
+        if surface is not None:
+            apply_x11_window_above(surface, above)
+
+        def run_kwin() -> None:
+            apply_kwin_keep_above("Mod Sense Benchmark OSD", above)
+
+        threading.Thread(target=run_kwin, daemon=True).start()
+
+    def _on_window_mapped(self, *_args: Any) -> None:
+        above = bool(self.cfg.get("osd_always_on_top", True))
+        if above:
+            GLib.timeout_add(160, lambda: (self._apply_always_on_top_state(True), False)[1])
+            GLib.timeout_add(650, lambda: (self._apply_always_on_top_state(True), False)[1])
+
+    def _on_always_top_toggled(self, sw: Gtk.Switch, _pspec: Any) -> None:
+        above = sw.get_active()
+        self.cfg["osd_always_on_top"] = above
+        save_config(self.cfg)
+        self._apply_always_on_top_state(above)
+        self._refresh_overlay_status()
+
+    def _refresh_overlay_status(self) -> None:
+        if self._using_layer_shell:
+            if bool(self.cfg.get("osd_always_on_top", True)):
+                self.overlay_status_lbl.set_text("🟢 Overlay Wayland Fullscreen ativo (Layer.OVERLAY).")
+            else:
+                self.overlay_status_lbl.set_text("🔵 Camada normal Wayland (Layer.TOP).")
+            self.install_layer_btn.set_visible(False)
+            return
+
+        if is_wayland_session():
+            de = detect_desktop_env()
+            if de == "gnome":
+                self.overlay_status_lbl.set_text(
+                    "ℹ GNOME Wayland (Mutter) não usa Layer Shell; para sobrepor tela cheia exclusiva, use 'Aplicar no MangoHud In-Game'."
+                )
+                self.install_layer_btn.set_visible(False)
+            elif de == "cosmic":
+                self.overlay_status_lbl.set_text(
+                    "🟡 COSMIC Wayland sem gtk4-layer-shell. Instale 'gtk4-layer-shell' para ativar Layer.OVERLAY acima de tela cheia."
+                )
+                self.install_layer_btn.set_visible(True)
+            else:
+                kwin_ok = bool(shutil.which("qdbus6") or shutil.which("qdbus"))
+                prefix = "🟡 KWin Keep-Above ativo." if kwin_ok else "🟡 Wayland sem gtk4-layer-shell."
+                self.overlay_status_lbl.set_text(
+                    f"{prefix} Para ficar acima de jogos em tela cheia exclusiva, instale 'gtk4-layer-shell'."
+                )
+                self.install_layer_btn.set_visible(True)
+        else:
+            self.overlay_status_lbl.set_text("🟢 Modo X11 Always-On-Top ativo (_NET_WM_STATE_ABOVE).")
+            self.install_layer_btn.set_visible(False)
+
+    def _on_install_layer_shell(self, btn: Gtk.Button) -> None:
+        distro = detect_distro_family()
+        if distro == "arch" and shutil.which("pkexec") and shutil.which("pacman"):
+            btn.set_sensitive(False)
+            self.overlay_status_lbl.set_text("⏳ Instalando 'gtk4-layer-shell' (57 KiB)...")
+
+            def worker() -> None:
+                res = subprocess.run(
+                    ["pkexec", "pacman", "-S", "--needed", "--noconfirm", "gtk4-layer-shell"],
+                    capture_output=True,
+                    text=True,
+                )
+
+                def done() -> bool:
+                    btn.set_sensitive(True)
+                    if res.returncode == 0:
+                        self.overlay_status_lbl.set_text("✅ 'gtk4-layer-shell' instalado! Reabra o Benchmark OSD para ativar Layer.OVERLAY.")
+                        btn.set_label("Reiniciar OSD em Layer.OVERLAY")
+                        btn.disconnect_by_func(self._on_install_layer_shell)
+                        btn.connect("clicked", lambda *_: self._restart_self())
+                    else:
+                        self.overlay_status_lbl.set_text("❌ Instalação cancelada ou falhou. Use: sudo pacman -S gtk4-layer-shell")
+                    return False
+
+                GLib.idle_add(done)
+
+            threading.Thread(target=worker, daemon=True).start()
+            return
+
+        cmd_map = {
+            "arch": "sudo pacman -S gtk4-layer-shell",
+            "fedora": "sudo dnf install gtk4-layer-shell",
+            "debian": "sudo apt install gir1.2-gtk4layershell-1.0",
+            "opensuse": "sudo zypper install gtk4-layer-shell",
+        }
+        cmd = cmd_map.get(distro, "sudo pacman -S gtk4-layer-shell")
+        disp = Gdk.Display.get_default()
+        if disp:
+            disp.get_clipboard().set(cmd)
+        self.overlay_status_lbl.set_text(f"Comando copiado: {cmd}")
+
+    def _restart_self(self) -> None:
+        ms_bin = shutil.which("mod-sense")
+        if ms_bin:
+            subprocess.Popen(
+                [ms_bin, "--osd"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self.close()
+
     def _on_sync_mangohud(self, _btn: Gtk.Button) -> None:
         fs = int(round(self.font_scale.get_value() * 1.4))
         op = int(round(self.glass_scale.get_value()))
@@ -416,7 +823,7 @@ class DesktopOsdWindow(Gtk.ApplicationWindow):
         self.sync_status_lbl.set_visible(True)
 
     def _reset_benchmark(self) -> None:
-        self._bench.reset()
+        self._bench.reset(manual=True)
         self.bench_lbl.set_text(self._bench.summary_text())
 
     def _apply_payload(self, data: dict[str, Any]) -> None:
@@ -465,6 +872,22 @@ class DesktopOsdWindow(Gtk.ApplicationWindow):
         else:
             self.fan_rpm_v.set_text(str(fans.get("target", "Auto")))
             self.fan_rpm_u.set_text("")
+
+        fps_data = data.get("fps") or {}
+        if self._bench.fps_cur is not None:
+            self.fps_cur_v.set_text(f"{self._bench.fps_cur:.0f}")
+            avg_val = self._bench.fps_avg if self._bench.fps_avg is not None else self._bench.fps_cur
+            low_val = self._bench.fps_low1 if self._bench.fps_low1 is not None else self._bench.fps_cur
+            self.fps_avg_v.set_text(f"{avg_val:.0f}")
+            self.fps_low_v.set_text(f"{low_val:.0f}")
+        elif isinstance(fps_data, dict) and fps_data.get("cur") is not None:
+            self.fps_cur_v.set_text(f"{float(fps_data['cur']):.0f}")
+            self.fps_avg_v.set_text(f"{float(fps_data.get('avg', fps_data['cur'])):.0f}")
+            self.fps_low_v.set_text(f"{float(fps_data.get('low1', fps_data['cur'])):.0f}")
+        else:
+            self.fps_cur_v.set_text("--")
+            self.fps_avg_v.set_text("--")
+            self.fps_low_v.set_text("--")
 
         pm_lbl = str(data.get("power_mode_label", "Balanceado"))
         if ag:

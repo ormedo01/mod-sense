@@ -16,6 +16,7 @@ depends=(
   'pciutils'
 )
 optdepends=(
+  'gtk4-layer-shell: Keep Benchmark OSD above fullscreen games on Wayland (Layer.OVERLAY)'
   'nvidia-utils: NVIDIA GPU telemetry and TGP monitoring'
   'power-profiles-daemon: powerprofilesctl integration'
   'steam: Steam library scanning and game launching'

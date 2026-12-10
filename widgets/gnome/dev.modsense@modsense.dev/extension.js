@@ -156,7 +156,9 @@ export default class ModSenseExtension extends Extension {
         const cw = cpu.power_w !== null && cpu.power_w !== undefined ? `${cpu.power_w.toFixed(1)}W` : '--';
         const gp = gpu.pct !== null && gpu.pct !== undefined ? `${Math.round(gpu.pct)}%` : '--';
         const gt = gpu.temp_c !== null && gpu.temp_c !== undefined ? `${Math.round(gpu.temp_c)}°C` : '--';
-        const gHead = ag ? `🎮 ${ag.name} | ` : '';
+        const fp = data.fps || null;
+        const fpsTop = (fp && fp.cur !== null && fp.cur !== undefined) ? ` • ${Math.round(fp.cur)} FPS` : '';
+        const gHead = ag ? `🎮 ${ag.name}${fpsTop} | ` : '';
         this._panelLbl.set_text(`${gHead}⚡ ${data.power_mode_label || 'Mod Sense'} | CPU ${ct} ${cw} | GPU ${gp} ${gt}`);
 
         const tdpS = cpu.tdp_limit_w > 0 ? `/${cpu.tdp_limit_w}W` : '';
@@ -187,7 +189,10 @@ export default class ModSenseExtension extends Extension {
         this._fanCard.sub.set_text(`${fanStr} • DL ${fmtRate(net.rx_kbs)} / UL ${fmtRate(net.tx_kbs)}`);
 
         if (ag) {
-            this._gameCard.val.set_text(ag.likely_using_igpu ? '⚠ Usando iGPU' : `PID ${ag.pid}`);
+            const fpsVal = (fp && fp.cur !== null && fp.cur !== undefined)
+                ? `${Math.round(fp.cur)} FPS • Méd ${Math.round(fp.avg || fp.cur)} • -1% ${Math.round(fp.low1 || fp.cur)}`
+                : (ag.likely_using_igpu ? '⚠ Usando iGPU' : `PID ${ag.pid}`);
+            this._gameCard.val.set_text(fpsVal);
             this._gameCard.sub.set_text(
                 `🎮 ${ag.name} • CPU ${Math.round(ag.cpu_pct || 0)}% • RAM ${(ag.ram_mb / 1024).toFixed(1)}GB`
             );

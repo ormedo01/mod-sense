@@ -654,7 +654,11 @@ PlasmoidItem {
                                 if (!ag) return "🎮 Nenhum jogo ativo • Auto Game Mode pronto";
                                 var warn = ag.likely_using_igpu ? " ⚠ Usando iGPU" : "";
                                 var gp = ag.gpu_pct !== undefined && ag.gpu_pct !== null ? " • GPU " + Math.round(ag.gpu_pct) + "%" : "";
-                                return "🎮 " + ag.name + " (PID " + ag.pid + ")" + warn + "\nCPU " + Math.round(ag.cpu_pct || 0) + "% • RAM " + ((ag.ram_mb || 0) / 1024.0).toFixed(1) + "GB" + gp;
+                                var fp = root.telemetry.fps;
+                                var fpsLine = (fp && fp.cur !== undefined && fp.cur !== null)
+                                    ? "\nFPS: " + Math.round(fp.cur) + " • Méd " + Math.round(fp.avg || fp.cur) + " • -1% Low " + Math.round(fp.low1 || fp.cur)
+                                    : "";
+                                return "🎮 " + ag.name + " (PID " + ag.pid + ")" + warn + "\nCPU " + Math.round(ag.cpu_pct || 0) + "% • RAM " + ((ag.ram_mb || 0) / 1024.0).toFixed(1) + "GB" + gp + fpsLine;
                             }
                         }
                     }

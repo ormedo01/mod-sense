@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -78,7 +79,9 @@ MANGOHUD_PRESETS: dict[str, dict[str, str]] = {
             "fps_metrics=avg,0.01\n"
             "frametime=0\n"
             "toggle_logging=F2\n"
-            "benchmark_percentiles=97,1\n"
+            "autostart_log=1\n"
+            "log_interval=250\n"
+            "benchmark_percentiles=97,AVG,1,0.1\n"
         ),
     },
     "compact": {
@@ -463,9 +466,104 @@ def apply_mangohud_preset(
                     bak.write_text(txt, encoding="utf-8")
         rendered = render_mangohud_config(preset_key, font_size=font_size, glass_opacity_pct=glass_opacity_pct)
         MANGOHUD_CONF.write_text(rendered, encoding="utf-8")
+        prune_benchmark_logs(BENCHMARKS_DIR, keep=15)
         return True, f"Preset MangoHud '{MANGOHUD_PRESETS[preset_key]['label']}' salvo em {MANGOHUD_CONF}."
     except OSError as exc:
         return False, str(exc)
+
+
+def prune_benchmark_logs(benchmarks_dir: Path = BENCHMARKS_DIR, keep: int = 15) -> int:
+    """Keep only the newest benchmark CSV files so disk usage stays tiny."""
+    if not benchmarks_dir.exists():
+        return 0
+    files = sorted(
+        (p for p in benchmarks_dir.glob("*.csv") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    removed = 0
+    for old in files[max(1, keep) :]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def read_live_fps_metrics(
+    benchmarks_dir: Path = BENCHMARKS_DIR,
+    max_age_s: float = 6.0,
+) -> Optional[dict[str, Any]]:
+    """Read live FPS metrics (cur, avg, -1% low) from the freshest MangoHud CSV log."""
+    if not benchmarks_dir.exists():
+        return None
+
+    now = time.time()
+    candidates: list[tuple[float, Path]] = []
+    try:
+        for p in benchmarks_dir.glob("*.csv"):
+            if p.name.endswith("_summary.csv") or not p.is_file():
+                continue
+            try:
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            if (now - mtime) <= max_age_s:
+                candidates.append((mtime, p))
+    except OSError:
+        return None
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    newest = candidates[0][1]
+
+    try:
+        raw_lines = newest.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return None
+
+    fps_idx = 0
+    for ln in raw_lines[:8]:
+        cols = [c.strip().lower() for c in ln.split(",")]
+        if "fps" in cols and ("frametime" in cols or len(cols) >= 2):
+            fps_idx = cols.index("fps")
+            break
+
+    # Cap to the most recent 10,000 samples (~40+ min at 250ms interval) to keep polling fast
+    fps_vals: list[float] = []
+    for ln in raw_lines[-10005:]:
+        s = ln.strip()
+        if not s or not (s[0].isdigit() or s[0] == "."):
+            continue
+        parts = s.split(",")
+        if fps_idx >= len(parts):
+            continue
+        try:
+            val = float(parts[fps_idx])
+        except ValueError:
+            continue
+        if 0.1 < val < 5000.0:
+            fps_vals.append(val)
+
+    if not fps_vals:
+        return None
+
+    cur = fps_vals[-1]
+    avg = sum(fps_vals) / len(fps_vals)
+    sorted_fps = sorted(fps_vals)
+    low_count = max(1, len(sorted_fps) // 100)
+    low1 = sum(sorted_fps[:low_count]) / low_count
+
+    return {
+        "cur": round(cur, 1),
+        "avg": round(avg, 1),
+        "low1": round(low1, 1),
+        "samples": len(fps_vals),
+        "source_file": newest.name,
+    }
 
 
 # ---------------- Kernel & Latency Diagnostics ---------------- #

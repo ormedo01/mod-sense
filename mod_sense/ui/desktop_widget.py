@@ -566,13 +566,19 @@ class DesktopWidgetWindow(Gtk.ApplicationWindow):
             self.igpu_lbl.set_visible(False)
 
         ag = data.get("active_game")
+        fp = data.get("fps") or {}
         if ag:
             self.ms_card.add_css_class("msw-card-game")
             warn = " ⚠ Usando iGPU" if ag.get("likely_using_igpu") else ""
-            gp = f"GPU {ag['gpu_pct']:.0f}%" if ag.get("gpu_pct") is not None else ""
+            gp = f" • GPU {ag['gpu_pct']:.0f}%" if ag.get("gpu_pct") is not None else ""
+            fps_s = ""
+            if isinstance(fp, dict) and fp.get("cur") is not None:
+                avg_v = fp.get("avg", fp["cur"])
+                low_v = fp.get("low1", fp["cur"])
+                fps_s = f"\nFPS: {float(fp['cur']):.0f} • Méd {float(avg_v):.0f} • -1% Low {float(low_v):.0f}"
             self.game_lbl.set_text(
                 f"🎮 {ag['name']} (PID {ag['pid']}){warn}\n"
-                f"CPU {ag.get('cpu_pct', 0):.0f}% • RAM {ag.get('ram_mb', 0)/1024:.1f}GB • {gp}"
+                f"CPU {ag.get('cpu_pct', 0):.0f}% • RAM {ag.get('ram_mb', 0)/1024:.1f}GB{gp}{fps_s}"
             )
         else:
             self.ms_card.remove_css_class("msw-card-game")

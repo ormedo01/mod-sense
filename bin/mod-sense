@@ -3,9 +3,20 @@
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import os
 import sys
 from pathlib import Path
+
+if "--osd" in sys.argv:
+    for _cand in ("libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so", ctypes.util.find_library("gtk4-layer-shell")):
+        if _cand:
+            try:
+                ctypes.CDLL(_cand, mode=ctypes.RTLD_GLOBAL)
+                break
+            except OSError:
+                pass
 
 CANDIDATE_ROOTS = [
     Path(__file__).resolve().parent.parent,

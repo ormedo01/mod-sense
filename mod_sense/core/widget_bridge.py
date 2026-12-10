@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from mod_sense.config import DATA_DIR, POWER_MODES, PROJECT_ROOT, ensure_dirs
+from mod_sense.core.gamer_extras import read_live_fps_metrics
 from mod_sense.core.telemetry import HardwareInfo, TelemetrySample
 
 WIDGET_STATE_FILE = DATA_DIR / "widget_state.json"
@@ -51,6 +52,7 @@ def build_widget_payload(
     cfg: dict[str, Any],
     cpu_cfg: Optional[dict[str, Any]] = None,
     source: str = "daemon",
+    fps_metrics: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Build a compact JSON payload containing exclusive Mod Sense telemetry & active limits."""
     pm = str(cfg.get("power_mode", "balanced"))
@@ -63,6 +65,7 @@ def build_widget_payload(
     therm_lbl, therm_level = _thermal_status_tuple(sample)
     ag = sample.active_game
     gpu_limit = sample.gpu_power_limit_w or (hw_info.gpu_power_max_w or None)
+    live_fps = fps_metrics if fps_metrics is not None else (read_live_fps_metrics() if ag is not None else None)
 
     return {
         "ts": round(time.time(), 2),
@@ -142,6 +145,7 @@ def build_widget_payload(
             if ag is not None
             else None
         ),
+        "fps": live_fps,
     }
 
 

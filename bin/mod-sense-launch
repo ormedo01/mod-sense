@@ -180,17 +180,41 @@ def main() -> int:
         env["__GL_SHADER_DISK_CACHE_SIZE"] = "10737418240"
         env["__GL_SHADER_DISK_CACHE_SKIP_CLEANUP"] = "1"
 
-    if use_mangohud:
+    collect_fps_hidden = bool(cfg.get("osd_collect_fps_hidden", True))
+    if use_mangohud or collect_fps_hidden:
         env["MANGOHUD"] = "1"
         if "MANGOHUD_CONFIG" not in env:
             try:
-                osd_fs = int(cfg.get("osd_font_size", 15) or 15)
-                osd_gl = int(cfg.get("osd_glass_opacity", 78) or 78)
-                mh_fs = max(12, min(42, int(round(osd_fs * 1.4))))
-                mh_alpha = max(0.0, min(0.95, float(osd_gl) / 100.0))
                 bench_dir = Path.home() / ".local/share/mod-sense/benchmarks"
                 bench_dir.mkdir(parents=True, exist_ok=True)
-                env["MANGOHUD_CONFIG"] = f"font_size={mh_fs},background_alpha={mh_alpha:.2f},output_folder={bench_dir}"
+                # Keep benchmark CSV storage bounded
+                csvs = sorted(
+                    (p for p in bench_dir.glob("*.csv") if p.is_file()),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                for old in csvs[15:]:
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+
+                if use_mangohud:
+                    osd_fs = int(cfg.get("osd_font_size", 15) or 15)
+                    osd_gl = int(cfg.get("osd_glass_opacity", 78) or 78)
+                    mh_fs = max(12, min(42, int(round(osd_fs * 1.4))))
+                    mh_alpha = max(0.0, min(0.95, float(osd_gl) / 100.0))
+                    env["MANGOHUD_CONFIG"] = (
+                        f"font_size={mh_fs},background_alpha={mh_alpha:.2f},"
+                        f"fps_metrics=avg,0.01,autostart_log=1,log_interval=250,"
+                        f"output_folder={bench_dir}"
+                    )
+                else:
+                    # Hidden background FPS capture for Mod Sense OSD & desktop widgets
+                    env["MANGOHUD_CONFIG"] = (
+                        f"fps_only,alpha=0,background_alpha=0,"
+                        f"autostart_log=1,log_interval=250,output_folder={bench_dir}"
+                    )
             except Exception:
                 pass
 
